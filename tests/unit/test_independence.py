@@ -52,6 +52,7 @@ def test_f_par_001_disjoint_packages_use_only_available_safe_slots() -> None:
     assert decision.action is Action.SPAWN
     assert decision.package_ids == ("api", "docs")
     assert len(decision.package_ids) == 2
+    assert decision.join_required is True
     assert "pairwise independent" in decision.reason
 
 
@@ -76,6 +77,7 @@ def test_f_par_001_overlap_or_dependency_forces_sequential_execution() -> None:
     assert overlap.safe is False
     assert "ownership/write overlap" in overlap.reasons
     assert decision.action is Action.DIRECT
+    assert decision.join_required is False
     assert len(decision.package_ids) == 1
 
     dependent = _package("dependent", dependencies=("api",))
@@ -107,6 +109,32 @@ def test_f_par_001_budget_filters_lanes_without_filling_slots() -> None:
 
     assert plan.package_ids == ("short", "also-short")
     assert plan.lane_count == 2
+
+
+def test_f_par_001_selector_maximizes_safe_lanes_instead_of_greedy_priority() -> None:
+    blocker = _package(
+        "blocker", owned_resources=("src/shared/**",), estimated_seconds=10
+    )
+    lane_b = _package(
+        "lane-b", owned_resources=("src/shared/b/**",), estimated_seconds=20
+    )
+    lane_c = _package(
+        "lane-c", owned_resources=("src/shared/c/**",), estimated_seconds=30
+    )
+    claims = {
+        "blocker": _claim("blocker", write_paths=("src/shared/**",)),
+        "lane-b": _claim("lane-b", write_paths=("src/shared/b/**",)),
+        "lane-c": _claim("lane-c", write_paths=("src/shared/c/**",)),
+    }
+
+    plan = select_fanout(
+        [blocker, lane_b, lane_c],
+        claims,
+        available_slots=2,
+        remaining_seconds=300,
+    )
+
+    assert plan.package_ids == ("lane-b", "lane-c")
 
 
 def test_q_par_001_spawn_capsule_has_small_explicit_ownership_and_return_contract() -> None:

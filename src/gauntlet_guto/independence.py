@@ -172,18 +172,44 @@ def select_fanout(
         ),
         key=lambda item: (0 if item.hard_gap else 1, item.estimated_seconds, item.id),
     )
-    selected: list[WorkPackage] = []
-    for package in ordered:
-        if len(selected) >= available_slots:
-            break
-        claim = claims[package.id]
-        if all(
-            pairwise_independence(
-                package, claim, existing, claims[existing.id]
+    lane_limit = min(available_slots, len(ordered))
+    compatibility: dict[tuple[str, str], bool] = {}
+    for index, package in enumerate(ordered):
+        for other in ordered[index + 1 :]:
+            safe = pairwise_independence(
+                package,
+                claims[package.id],
+                other,
+                claims[other.id],
             ).safe
-            for existing in selected
-        ):
-            selected.append(package)
+            compatibility[(package.id, other.id)] = safe
+            compatibility[(other.id, package.id)] = safe
+
+    best: list[WorkPackage] = []
+
+    def expand(candidates: list[WorkPackage], selected: list[WorkPackage]) -> bool:
+        nonlocal best
+        if len(selected) > len(best):
+            best = list(selected)
+        if len(best) == lane_limit:
+            return True
+        while candidates:
+            if len(selected) + len(candidates) <= len(best):
+                return False
+            candidate = candidates[0]
+            tail = candidates[1:]
+            compatible_tail = [
+                other
+                for other in tail
+                if compatibility[(candidate.id, other.id)]
+            ]
+            if expand(compatible_tail, [*selected, candidate]):
+                return True
+            candidates = tail
+        return False
+
+    expand(list(ordered), [])
+    selected = best
     package_ids = tuple(package.id for package in selected)
     reason = (
         f"{len(package_ids)} pairwise independent package(s) fit "

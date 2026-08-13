@@ -28,6 +28,7 @@ class ScheduleDecision:
     reason: str
     remaining_seconds: int
     expected_delta: str
+    join_required: bool = False
 
 
 def _priority(package: WorkPackage) -> tuple[int, int, str]:
@@ -91,6 +92,7 @@ def choose_next(
                 fanout.reason,
                 remaining_seconds,
                 f"parallel evidence for {','.join(acceptance_ids)} before join/verify",
+                join_required=True,
             )
 
     selected = ready[0]
