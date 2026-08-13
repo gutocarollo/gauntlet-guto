@@ -1,0 +1,30 @@
+# Python environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Build outputs
+build/
+dist/
+*.egg-info/
+
+# Runtime state and generated evidence
+.gauntlet/
+.harness/runs/
+artifacts/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+config.local.json
+
+# Editors and operating systems
+.DS_Store
+.idea/
+.vscode/

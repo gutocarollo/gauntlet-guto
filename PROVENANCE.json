@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "project": {
+    "name": "gauntlet-guto",
+    "repository": "https://github.com/gutocarollo/gauntlet-guto",
+    "license": "MIT"
+  },
+  "components": [
+    {
+      "name": "gauntlet-guto core",
+      "relationship": "original implementation",
+      "license": "MIT",
+      "copied_files": []
+    },
+    {
+      "name": "guto-skills",
+      "repository": "https://github.com/gutocarollo/guto-skills",
+      "snapshot": "6e8f0c7840cc0919e4ffb76bd250f039747e2b34",
+      "relationship": "behavioral and contract reference",
+      "license": "MIT",
+      "copied_files": []
+    },
+    {
+      "name": "orions-belt",
+      "repository": "https://github.com/gutocarollo/orions-belt",
+      "snapshot": "4b1ee8a8a6a6c7fb2e5916640bbae191349a3558",
+      "relationship": "audited behavioral reference; no source copied into the MIT core",
+      "license": "CC-BY-SA-4.0",
+      "copied_files": []
+    }
+  ]
+}
