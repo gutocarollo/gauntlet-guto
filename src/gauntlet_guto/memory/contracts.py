@@ -56,6 +56,13 @@ def _refs(values: tuple[str, ...], name: str) -> tuple[str, ...]:
     return tuple(sorted(set(refs)))
 
 
+def _repository_identity(value: str) -> str:
+    _required_text(value, "memory.repository_identity")
+    if len(value) > 512 or any(ord(character) < 32 for character in value):
+        raise ValueError("memory.repository_identity contains unsafe characters")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryQuery:
     repository_identity: str
@@ -65,7 +72,7 @@ class MemoryQuery:
     max_tokens: int = 800
 
     def __post_init__(self) -> None:
-        validate_identifier(self.repository_identity, field_name="memory.repository_identity")
+        _repository_identity(self.repository_identity)
         validate_identifier(self.run_id, field_name="memory.run_id")
         validate_identifier(self.criterion_id, field_name="memory.criterion_id")
         _required_text(self.text, "memory.query.text")
@@ -143,7 +150,7 @@ class MemoryEvent:
     def __post_init__(self) -> None:
         if not isinstance(self.kind, MemoryEventKind):
             object.__setattr__(self, "kind", MemoryEventKind(self.kind))
-        validate_identifier(self.repository_identity, field_name="memory.repository_identity")
+        _repository_identity(self.repository_identity)
         validate_identifier(self.run_id, field_name="memory.run_id")
         if self.criterion_id is not None:
             validate_identifier(self.criterion_id, field_name="memory.criterion_id")

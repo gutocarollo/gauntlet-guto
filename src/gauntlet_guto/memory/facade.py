@@ -41,7 +41,8 @@ class MemoryFacade:
             raise TypeError("query must be a MemoryQuery")
         if not self.config.enabled or self.transport is None:
             return RecallOutcome(RecallStatus.DISABLED)
-        if self.breaker.is_open(query.run_id):
+        breaker_key = self._breaker_key(query)
+        if self.breaker.is_open(breaker_key):
             return RecallOutcome(RecallStatus.CIRCUIT_OPEN)
 
         started = time.monotonic()
@@ -60,14 +61,14 @@ class MemoryFacade:
                 timeout=self.config.recall_timeout_ms / 1_000,
             )
         except TimeoutError:
-            self.breaker.record_failure(query.run_id)
+            self.breaker.record_failure(breaker_key)
             return RecallOutcome(
                 RecallStatus.TIMED_OUT,
                 latency_ms=self._latency(started),
                 error_code="TIMEOUT",
             )
         except Exception:
-            self.breaker.record_failure(query.run_id)
+            self.breaker.record_failure(breaker_key)
             return RecallOutcome(
                 RecallStatus.FAILED,
                 latency_ms=self._latency(started),
@@ -80,14 +81,14 @@ class MemoryFacade:
                 byte_budget=min(query.max_tokens, self.config.recall_max_tokens, 1_000),
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-            self.breaker.record_failure(query.run_id)
+            self.breaker.record_failure(breaker_key)
             return RecallOutcome(
                 RecallStatus.FAILED,
                 latency_ms=self._latency(started),
                 error_code="INVALID_PAYLOAD",
             )
 
-        self.breaker.record_success(query.run_id)
+        self.breaker.record_success(breaker_key)
         return RecallOutcome(
             RecallStatus.AVAILABLE if hints else RecallStatus.EMPTY,
             hints=hints,
@@ -97,6 +98,10 @@ class MemoryFacade:
     @staticmethod
     def _latency(started: float) -> int:
         return max(0, round((time.monotonic() - started) * 1_000))
+
+    @staticmethod
+    def _breaker_key(query: MemoryQuery) -> str:
+        return f"{query.repository_identity}\x1f{query.run_id}"
 
     @classmethod
     def _memory_items(cls, payload: object) -> Sequence[object]:
@@ -130,6 +135,8 @@ class MemoryFacade:
             memory_id = item.get("memory_id", item.get("id"))
             source_sha = metadata.get("artifact_sha", metadata.get("source_sha"))
             evidence_refs = metadata.get("evidence_refs")
+            if isinstance(evidence_refs, str):
+                evidence_refs = json.loads(evidence_refs)
             if not isinstance(text, str) or not isinstance(memory_id, str):
                 raise ValueError("memory item lacks text or id")
             if not isinstance(source_sha, str) or not isinstance(evidence_refs, list):

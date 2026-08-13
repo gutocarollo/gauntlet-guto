@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from threading import Thread
 import time
 
 import pytest
@@ -11,6 +14,7 @@ from gauntlet_guto.config import MemoryConfig
 from gauntlet_guto.memory.circuit_breaker import CircuitBreaker
 from gauntlet_guto.memory.contracts import MemoryQuery, RecallStatus
 from gauntlet_guto.memory.facade import MemoryFacade
+from gauntlet_guto.memory.transports.hindsight_mcp import HindsightMCPTransport
 
 
 SHA_ONE = "1" * 64
@@ -32,9 +36,14 @@ class FakeTransport:
         return self.responses.pop(0) if self.responses else {"memories": []}
 
 
-def _query(*, run_id: str = "run-one", max_tokens: int = 800) -> MemoryQuery:
+def _query(
+    *,
+    repository_identity: str = "repo-one",
+    run_id: str = "run-one",
+    max_tokens: int = 800,
+) -> MemoryQuery:
     return MemoryQuery(
-        repository_identity="repo-one",
+        repository_identity=repository_identity,
         run_id=run_id,
         criterion_id="criterion-one",
         text="Which previous attempt failed and why?",
@@ -83,6 +92,20 @@ def test_two_failures_open_breaker_for_only_that_run_and_third_call_is_skipped()
     assert second.status is RecallStatus.FAILED
     assert third.status is RecallStatus.CIRCUIT_OPEN
     assert other_run.status is RecallStatus.FAILED
+    assert len(transport.calls) == 3
+
+
+def test_breaker_is_scoped_by_repository_as_well_as_run_id() -> None:
+    transport = FakeTransport(error=ConnectionRefusedError("unavailable"))
+    facade = MemoryFacade(MemoryConfig(enabled=True), transport=transport)
+
+    asyncio.run(facade.recall(_query()))
+    asyncio.run(facade.recall(_query()))
+    other_repository = asyncio.run(
+        facade.recall(_query(repository_identity="other-repo"))
+    )
+
+    assert other_repository.status is RecallStatus.FAILED
     assert len(transport.calls) == 3
 
 
@@ -190,3 +213,90 @@ def test_breaker_threshold_is_fixed_at_two_failures() -> None:
     assert breaker.is_open("run-one") is False
     breaker.record_failure("run-one")
     assert breaker.is_open("run-one") is True
+
+
+def test_streamable_http_transport_performs_only_mcp_initialize_and_recall() -> None:
+    observed: list[dict[str, object]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802 - stdlib callback name
+            size = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(size))
+            observed.append(
+                {
+                    "method": payload["method"],
+                    "session": self.headers.get("Mcp-Session-Id"),
+                    "payload": payload,
+                }
+            )
+            if payload["method"] == "initialize":
+                body = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": payload["id"],
+                        "result": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {},
+                            "serverInfo": {"name": "fake", "version": "1"},
+                        },
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Mcp-Session-Id", "session-one")
+            elif payload["method"] == "notifications/initialized":
+                body = b""
+                self.send_response(202)
+            else:
+                response = {
+                    "jsonrpc": "2.0",
+                    "id": payload["id"],
+                    "result": {"structuredContent": {"memories": [_memory()]}},
+                }
+                body = f"event: message\ndata: {json.dumps(response)}\n\n".encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        transport = HindsightMCPTransport(
+            f"http://127.0.0.1:{server.server_port}/mcp/",
+            timeout_ms=1_000,
+        )
+        result = asyncio.run(
+            transport.recall(
+                bank_id="gauntlet-guto::repo-one",
+                query="past failure",
+                tags=("repo:repo-one", "criterion:criterion-one"),
+                tags_match="all_strict",
+                budget="low",
+                max_tokens=800,
+                types=("world", "experience", "observation"),
+                prefer_observations=False,
+            )
+        )
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
+
+    assert result == {"memories": [_memory()]}
+    assert [entry["method"] for entry in observed] == [
+        "initialize",
+        "notifications/initialized",
+        "tools/call",
+    ]
+    assert observed[0]["session"] is None
+    assert observed[1]["session"] == "session-one"
+    assert observed[2]["session"] == "session-one"
+    tool_call = observed[2]["payload"]
+    assert isinstance(tool_call, dict)
+    assert tool_call["params"]["name"] == "recall"

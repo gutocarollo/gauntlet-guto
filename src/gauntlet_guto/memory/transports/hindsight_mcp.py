@@ -9,9 +9,17 @@ from threading import Lock
 from typing import Any, Protocol
 from urllib.request import Request, urlopen
 
+from gauntlet_guto.contracts import canonical_json
+
 
 class RecallTransport(Protocol):
     async def recall(self, **arguments: object) -> object: ...
+
+
+class RetainTransport(Protocol):
+    async def create_bank(self, bank_id: str) -> object: ...
+
+    async def retain_event(self, bank_id: str, payload: Mapping[str, Any]) -> object: ...
 
 
 class MCPProtocolError(RuntimeError):
@@ -33,9 +41,39 @@ class HindsightMCPTransport:
         self._session_id: str | None = None
         self._request_id = 0
         self._initialize_lock = Lock()
+        self._id_lock = Lock()
 
     async def recall(self, **arguments: object) -> object:
         return await asyncio.to_thread(self._call_tool, "recall", arguments)
+
+    async def create_bank(self, bank_id: str) -> object:
+        return await asyncio.to_thread(
+            self._call_tool,
+            "create_bank",
+            {"bank_id": bank_id, "name": bank_id},
+        )
+
+    async def retain_event(self, bank_id: str, payload: Mapping[str, Any]) -> object:
+        evidence_refs = payload.get("evidence_refs", [])
+        tags = payload.get("tags", [])
+        return await asyncio.to_thread(
+            self._call_tool,
+            "retain",
+            {
+                "bank_id": bank_id,
+                "content": canonical_json(payload),
+                "context": "gauntlet derived event",
+                "document_id": payload["document_id"],
+                "metadata": {
+                    "artifact_sha": str(payload["artifact_sha"]),
+                    "evidence_refs": canonical_json(evidence_refs),
+                    "event_id": str(payload["event_id"]),
+                },
+                "tags": list(tags) if isinstance(tags, list) else [],
+                "timestamp": payload.get("occurred_at"),
+                "update_mode": "replace",
+            },
+        )
 
     def _call_tool(self, name: str, arguments: Mapping[str, object]) -> object:
         self._ensure_initialized()
@@ -100,8 +138,9 @@ class HindsightMCPTransport:
             )
 
     def _next_id(self) -> int:
-        self._request_id += 1
-        return self._request_id
+        with self._id_lock:
+            self._request_id += 1
+            return self._request_id
 
     def _post(
         self,

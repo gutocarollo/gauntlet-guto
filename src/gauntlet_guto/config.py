@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from urllib.parse import urlparse
 
 
@@ -25,8 +26,10 @@ class MemoryConfig:
             raise ValueError("memory endpoint must be an HTTP loopback address")
         if not parsed.path:
             raise ValueError("memory endpoint must include an MCP path")
-        if not isinstance(self.bank_prefix, str) or not self.bank_prefix.strip():
-            raise ValueError("memory bank_prefix must be non-empty")
+        if not isinstance(self.bank_prefix, str) or not re.fullmatch(
+            r"[A-Za-z0-9._-]+", self.bank_prefix
+        ):
+            raise ValueError("memory bank_prefix must be a safe non-empty identifier")
         if isinstance(self.recall_timeout_ms, bool) or not isinstance(self.recall_timeout_ms, int):
             raise ValueError("memory recall_timeout_ms must be an integer")
         if not 1 <= self.recall_timeout_ms <= 2_000:
