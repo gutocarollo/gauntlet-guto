@@ -13,18 +13,23 @@ Status em 2026-08-13: itens abaixo estão **abertos**. Este arquivo registra dri
 | B07 | Replay contrafactual Orion × Guto × Gauntlet | Não existe comparação controlada; o ganho de Gauntlet-Guto é hipótese. | Suite de tarefas simples, acopladas e paralelizáveis no mesmo checkout/critério/modelo disponível, com múltiplas repetições e relatório de variância. |
 | B08 | Reuso de threads entre retomadas | A API nativa pode reutilizar subagent vivo na sessão, mas persistência/reattach entre sessões ainda não tem contrato portátil. | Capability probe por runtime; teste de reuse compatível, fallback para thread novo e capsule delta sem duplicar ownership. |
 | B09 | Instrumentação de prompt stability | A OpenAI documenta prefixo exato e causas de cache miss; o projeto ainda não mede hashes de prefixo/toolset/sandbox por tentativa. | Eventos com hashes não sensíveis e teste que detecte mutação do prefixo estável sem armazenar conteúdo privado. |
-| B10 | Scheduler e verifier ladder operacionais | T02 documenta o alvo; ainda faltam policy engine e journeys executáveis. | Unit tests das decisões, falha injetada, resume e journeys end-to-end listados no plano aprovado. |
 | B11 | Perfis instaláveis de gates | A matriz decide preservar/adaptar/rejeitar, mas nenhum renderer de profiles foi provado. | Instalação limpa em repo temporário com core mínimo e opt-ins `ui`, `design-system`, `security`, `council` e `doctor`. |
 | B12 | Licença e clean-room contínuos | `PROVENANCE.json` registra fontes, mas slices futuros podem introduzir conteúdo incompatível por acidente. | Scan de proveniência em release, headers/atribuição quando necessários e revisão de todos os arquivos portados. |
 | B13 | Segurança de inbox/Hindsight | Prompt verbatim pode conter segredo; enviar automaticamente a memória externa amplia exposição. | Política de retenção, redaction testada, exclusão por run e integração Hindsight desligada por padrão/fail-open. |
 | B14 | Workbench/live progress | A referência Gauntlet sugere acompanhamento sem interromper o agente; a forma mínima no terminal/repo ainda não foi escolhida. | View read-only derivada de `state.json`/events, sem virar segunda autoridade e sem polling caro. |
+| B15 | Amendment multi-file crash consistency | T04 substitui `contract.json` atomicamente e depois `state.json`; uma queda entre as duas operações deixa mismatch detectável, mas exige reparo. | API do store que publique contract+state como uma geração única ou journal de recovery, com fault injection entre todas as etapas. |
 
 ## Ordem proposta
 
-1. Fechar scheduler/estado/verifier e journeys locais (B10).
-2. Instrumentar prefixo e medição de subscription sem billing inventado (B02, B09).
-3. Rodar replay controlado (B07) antes de aumentar fan-out ou critic depth.
-4. Provar profiles e drifts de gates (B04, B05, B11).
-5. Só então avaliar operações avançadas do Hindsight e adapter Claude (B01, B03).
+1. Instrumentar prefixo e medição de subscription sem billing inventado (B02, B09).
+2. Rodar replay controlado (B07) antes de aumentar fan-out ou critic depth.
+3. Provar profiles e drifts de gates (B04, B05, B11).
+4. Só então avaliar operações avançadas do Hindsight e adapter Claude (B01, B03).
 
 Qualquer drift novo descoberto durante implementação entra aqui com owner, prova de fechamento e impacto; ele não pode ser apagado de uma view para fazer o run parecer verde.
+
+## Fechado no MVP
+
+| ID | Item | Evidência de fechamento |
+|---|---|---|
+| B10 | Scheduler e verifier ladder operacionais | `tests/unit/test_scheduler.py`, `tests/functional/test_checkpoint.py` e `tests/e2e/` cobrem decisões direct-first, falha injetada, resume e J0–J5; `artifacts/evidence/T18/junit.xml` registra `7 passed`. |
