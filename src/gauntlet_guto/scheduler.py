@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from collections.abc import Mapping
 from typing import Iterable
 
+from .independence import IndependenceClaim, select_fanout
 from .packages import PackageStatus, WorkPackage
 
 
@@ -37,6 +39,7 @@ def choose_next(
     *,
     remaining_seconds: int,
     available_slots: int = 1,
+    fanout_claims: Mapping[str, IndependenceClaim] | None = None,
 ) -> ScheduleDecision:
     """Choose one cheap, useful next action.
 
@@ -65,6 +68,30 @@ def choose_next(
             remaining_seconds,
             "evaluate current acceptance evidence",
         )
+
+    if fanout_claims and available_slots > 1:
+        fanout = select_fanout(
+            ready,
+            fanout_claims,
+            available_slots=available_slots,
+            remaining_seconds=remaining_seconds,
+        )
+        if fanout.lane_count > 1:
+            acceptance_ids = sorted(
+                {
+                    criterion_id
+                    for package in ready
+                    if package.id in fanout.package_ids
+                    for criterion_id in package.acceptance_ids
+                }
+            )
+            return ScheduleDecision(
+                Action.SPAWN,
+                fanout.package_ids,
+                fanout.reason,
+                remaining_seconds,
+                f"parallel evidence for {','.join(acceptance_ids)} before join/verify",
+            )
 
     selected = ready[0]
     action = Action.PROBE if selected.probe else Action.DIRECT
