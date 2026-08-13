@@ -183,14 +183,20 @@ def attach_definition_requests(
         )
     destination = RequestLedger(root / ".gauntlet" / "requests")
     existing = destination.records(binding)
-    expected = source or ()
+    if not source:
+        if existing and existing[0].text != request_verbatim:
+            raise HookBindingError(
+                "durable request anchor differs from the approved contract request"
+            )
+        if not existing:
+            destination.capture(binding, request_verbatim)
+            return 0, 1
+        return 0, 0
+    expected = source
     if existing and tuple(record.text for record in existing) != tuple(
         record.text for record in expected[: len(existing)]
     ):
         raise HookBindingError("durable request inbox diverges from definition capture")
-    if not source and not existing:
-        destination.capture(binding, request_verbatim)
-        return 0, 1
     copied = 0
     for record in source[len(existing) :]:
         destination.capture(binding, record.text)

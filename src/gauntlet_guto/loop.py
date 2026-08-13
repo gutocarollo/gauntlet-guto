@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
-from typing import Callable, Mapping
+from typing import Any, Callable, Mapping
 
 from .adapters.guto import GutoAdapter
 from .backlog import BacklogItem, Priority
@@ -69,10 +69,14 @@ class SoloLoopResult:
     outcome: RunOutcome | None
     metrics: LoopMetrics
     context_fingerprint: ContextFingerprint
+    observer_result: object | None = None
 
 
 Worker = Callable[[WorkPackage], WorkResult]
 Verifier = Callable[[WorkResult], EvidenceManifest]
+CheckpointObserver = Callable[
+    [CheckpointDecision, EvidenceManifest, WorkResult], object | None
+]
 
 
 class SoloLoop:
@@ -82,10 +86,12 @@ class SoloLoop:
         *,
         checkpoint_manager: CheckpointManager | None = None,
         clock: Clock | None = None,
+        checkpoint_observer: CheckpointObserver | None = None,
     ) -> None:
         self.adapter = adapter
         self.checkpoints = checkpoint_manager or CheckpointManager()
         self.clock = clock or SystemClock()
+        self.checkpoint_observer = checkpoint_observer
 
     def run(
         self,
@@ -169,7 +175,16 @@ class SoloLoop:
         checkpoint = self.checkpoints.consider(manifest, required_criteria=required)
         repairs = manifest.repair_packages()
         outcome = None
+        observer_result: Any = None
         if checkpoint.accepted:
+            if self.checkpoint_observer is not None:
+                try:
+                    observer_result = self.checkpoint_observer(
+                        checkpoint, manifest, result
+                    )
+                except Exception:
+                    # Derived telemetry/memory cannot invalidate current evidence.
+                    observer_result = None
             evidence_status = {
                 criterion.id: manifest.status_for(criterion.id)
                 for criterion in contract.criteria
@@ -189,6 +204,7 @@ class SoloLoop:
             outcome,
             LoopMetrics(0, 0, 1, phases),
             context,
+            observer_result,
         )
 
 

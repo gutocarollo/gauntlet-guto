@@ -36,5 +36,9 @@ definition state or accepting an approval.
   or an irreversible action outside the approved boundaries.
 - Never claim a missing runtime capability or unsupported result.
 
-The reference owns command syntax and the full definition checklist; do not copy
-that detail back into this file.
+After activation, read [Autonomous execution protocol](references/execution.md)
+completely. Read the phase-routing reference when selecting an installed Guto
+Skill, and read the critic policy only when a material critic trigger exists.
+
+The references own command syntax and detailed policies; do not copy that detail
+back into this file or repeatedly inject it into every specialist.
