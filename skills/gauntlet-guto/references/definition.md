@@ -45,6 +45,10 @@ For a new run:
 python3 -m gauntlet_guto --store .gauntlet/runs start --run-id <run-id> --session-id <session-id> --request-file <request-file> --definition <definition-json>
 ```
 
+Use the exact Codex session id supplied by the explicit-activation hook context;
+do not invent one or select a recent session. The hook emits that context only
+for a prompt beginning with `$gauntlet-guto`, and creates no run by itself.
+
 For a material amendment:
 
 ```text
@@ -74,6 +78,16 @@ Re-read status. Continue only when status is `ACTIVE`, `approved_hash` equals th
 current contract hash, and `approved_at` is present. A stale hash is rejected. A
 material amendment creates a new version, clears the approval, and requires a new
 `PLAN_READY` handoff.
+
+Without another human gate, bind the now-approved run to the exact current Codex
+session from the activation context:
+
+```text
+python3 -m gauntlet_guto --store .gauntlet/runs activate <run-id> --session-id <session-id> --repository-root .
+```
+
+This is a local lifecycle step, not a second approval. It creates the compact
+recovery capsule and makes the three hooks effective only for that exact binding.
 
 ## 4. Continue inside the envelope
 

@@ -27,6 +27,13 @@ from .contracts import (
     canonical_json,
 )
 from .events import Event, EventLogError
+from .binding import RunBinding
+from .hook_runtime import (
+    activate_session,
+    attach_definition_requests,
+    repository_identity_for_root,
+    validate_definition_request,
+)
 from .store import RunStore, StoreError
 
 
@@ -325,6 +332,13 @@ def _command_start(args: argparse.Namespace, store: RunStore) -> int:
         criteria=criteria,
         boundaries=boundaries,
     )
+    repository_root = _repository_root_for_local_store(store)
+    if repository_root is not None:
+        validate_definition_request(
+            repository_root,
+            session_id=contract.session_id,
+            request_verbatim=contract.request_verbatim,
+        )
     state = store.create_draft(contract)
     _append_event(
         store,
@@ -336,6 +350,16 @@ def _command_start(args: argparse.Namespace, store: RunStore) -> int:
             "contract_version": contract.version,
         },
     )
+    if repository_root is not None:
+        attach_definition_requests(
+            repository_root,
+            binding=RunBinding(
+                repository_identity=repository_identity_for_root(repository_root),
+                run_id=contract.run_id,
+                session_id=contract.session_id,
+            ),
+            request_verbatim=contract.request_verbatim,
+        )
     print(canonical_json(_status_payload(store, contract.run_id)))
     return 0
 
@@ -451,6 +475,31 @@ def _print_runs(store: RunStore, run_id: str | None = None) -> int:
     return 0
 
 
+def _repository_root_for_local_store(store: RunStore) -> Path | None:
+    resolved = store.root.resolve()
+    if resolved.name != "runs" or resolved.parent.name != ".gauntlet":
+        return None
+    return resolved.parent.parent
+
+
+def _command_activate(args: argparse.Namespace, store: RunStore) -> int:
+    repository_root = args.repository_root.resolve()
+    expected_store = repository_root / ".gauntlet" / "runs"
+    if store.root.resolve() != expected_store:
+        raise CLIError(
+            f"hook activation requires store {expected_store}",
+            next_action="use the repository-local .gauntlet/runs store for hook recovery",
+        )
+    activation = activate_session(
+        repository_root,
+        run_id=args.run_id,
+        active_session_id=args.session_id,
+        repository_identity=args.repository_identity,
+    )
+    print(canonical_json({"activated": activation.to_dict()}))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="gauntlet-guto")
     parser.add_argument(
@@ -477,6 +526,14 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("run_id")
     approve.add_argument("--hash", dest="contract_hash", required=True)
 
+    activate = commands.add_parser(
+        "activate", help="bind one approved run to the exact current Codex session"
+    )
+    activate.add_argument("run_id")
+    activate.add_argument("--session-id", required=True)
+    activate.add_argument("--repository-root", type=Path, default=Path.cwd())
+    activate.add_argument("--repository-identity")
+
     status = commands.add_parser("status", help="show one run or all runs without mutation")
     status.add_argument("run_id", nargs="?")
 
@@ -494,6 +551,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _command_define(args, store)
         if args.command == "approve":
             return _command_approve(args, store)
+        if args.command == "activate":
+            return _command_activate(args, store)
         if args.command == "status":
             return _print_runs(store, args.run_id)
         if args.command == "list":
