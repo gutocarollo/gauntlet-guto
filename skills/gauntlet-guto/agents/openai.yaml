@@ -1,0 +1,7 @@
+interface:
+  display_name: "Gauntlet Guto"
+  short_description: "Run a hash-approved plan"
+  default_prompt: "Use $gauntlet-guto to define this task and present PLAN_READY."
+
+policy:
+  allow_implicit_invocation: false

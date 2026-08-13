@@ -1,0 +1,20 @@
+{
+  "name": "gauntlet-guto",
+  "interface": {
+    "displayName": "Gauntlet Guto"
+  },
+  "plugins": [
+    {
+      "name": "gauntlet-guto",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

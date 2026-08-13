@@ -1,0 +1,11 @@
+{
+  "name": "gauntlet-guto",
+  "version": "0.1.0",
+  "description": "Explicit workflow for hash-bound Codex plans.",
+  "author": {
+    "name": "Augusto Carollo"
+  },
+  "repository": "https://github.com/gutocarollo/gauntlet-guto",
+  "license": "MIT",
+  "skills": "./skills/"
+}
