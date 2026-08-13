@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gutocarollo/gauntlet-guto/schemas/evidence.schema.json",
+  "title": "Gauntlet-Guto evidence record",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "criterion_id",
+    "producer",
+    "invocation",
+    "status",
+    "artifact_ref",
+    "observed_at",
+    "input_revision",
+    "hard"
+  ],
+  "properties": {
+    "criterion_id": {"type": "string", "minLength": 1},
+    "producer": {
+      "enum": ["command", "query", "artifact", "browser", "critic"]
+    },
+    "invocation": {"type": "string", "minLength": 1},
+    "status": {"enum": ["PASS", "FAIL", "PENDING"]},
+    "artifact_ref": {"type": "string", "minLength": 1},
+    "observed_at": {"type": "string", "minLength": 1},
+    "input_revision": {"type": "string", "minLength": 1},
+    "hard": {"type": "boolean"}
+  }
+}
