@@ -119,6 +119,12 @@ Deadline, falta de progresso, credencial ou decisão material preservam o melhor
 estado conhecido e encerram como `PARTIAL` ou `STOPPED`, com capsule/artefatos
 para retomada. Budget esgotado não é ampliado silenciosamente.
 
+O inbox preserva a solicitação e as emendas verbatim fora do prompt. Respostas
+explícitas `D[n]` — inclusive curtas como `D24 - A.` — são derivadas desse
+registro para uma lista compacta de decisões. A capsule reinjeta somente o
+objetivo aprovado, critérios, decisões materiais, evidências, gaps, referências e
+próxima ação; o texto bruto continua disponível por referência para auditoria.
+
 O [guia de uso](docs/user-guide.md) contém instalação detalhada, formato da
 definição, operação, recovery, Hindsight, falhas esperadas e limitações.
 
@@ -149,7 +155,7 @@ são usados apenas para build/teste. Consulte [licenças de terceiros](THIRD_PAR
 | J1 — definition | invocação explícita cria draft; somente o hash atual ativa |
 | J2 — solo | root executa e verifica diretamente, sem spawn/critic obrigatório |
 | J3 — adaptive | fan-out somente com independência; threads compatíveis podem ser reutilizadas; critic é condicional |
-| J4 — recovery | precompact salva capsule; reinject exige binding exato; nova sessão usa `resume <run-id>` |
+| J4 — recovery | precompact salva capsule com decisões `D[n]` compactas; reinject exige binding exato; nova sessão usa `resume <run-id>` |
 | J5 — memory degraded | Hindsight ausente, lento ou falho não altera o resultado do core |
 
 O perfil de conhecimento adiciona a skill `repo-wiki-curator` quando o usuário

@@ -89,11 +89,20 @@ def test_f_hok_001_same_run_captures_compacts_and_reinjects(tmp_path: Path) -> N
         prompt="Continue criterion one without changing the contract.",
     )
     assert handle_user_prompt(prompt_event) is None
+    assert handle_user_prompt(
+        _event(
+            repo,
+            "codex-session-one",
+            "UserPromptSubmit",
+            prompt="D24 - A.",
+        )
+    ) is None
 
     ledger = RequestLedger(repo / ".gauntlet" / "requests")
     assert [(record.kind, record.text) for record in ledger.records(durable_binding)] == [
         ("anchor", "$gauntlet-guto build the bounded feature"),
         ("amendment", "Continue criterion one without changing the contract."),
+        ("amendment", "D24 - A."),
     ]
 
     compact_event = _event(
@@ -118,6 +127,7 @@ def test_f_hok_001_same_run_captures_compacts_and_reinjects(tmp_path: Path) -> N
     assert "Gauntlet context: run-one" in context
     assert "Complete the bounded feature" in context
     assert "next action:" in context
+    assert "D24: A. [request:3]" in context
     assert "$gauntlet-guto build" not in context
     assert "transcript" not in context.lower()
     assert len(context) < 12_000

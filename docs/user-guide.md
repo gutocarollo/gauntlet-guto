@@ -364,6 +364,12 @@ Com o binding ainda válido, `PreCompact` persiste uma capsule curta e
 `SessionStart` reinjeta somente aquela run. Não há seleção por “run mais
 recente”. Um repositório, run ou session ID diferente produz no-op.
 
+O pedido e todas as emendas continuam verbatim no inbox durável, mas não são
+despejados no contexto. Linhas `D[n]` são reconstruídas deterministicamente a
+partir desse inbox; a escolha mais recente de cada ID prevalece e entra na
+capsule com o número do request de origem. O limite é 24 decisões, com 320
+caracteres por escolha; detalhe excedente permanece no request referenciado.
+
 ### 6.4 Nova sessão
 
 O primeiro prompt de retomada precisa ter esta forma literal:

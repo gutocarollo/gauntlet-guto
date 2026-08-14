@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from typing import Any
 
@@ -41,6 +42,29 @@ class RequestRecord:
     seq: int
     kind: str
     text: str
+
+
+_DECISION_RE = re.compile(
+    r"(?im)^\s*(D\d+)\s*(?:[-—:]\s*|\s+)(\S.*)$"
+)
+MAX_DECISIONS_IN_CONTEXT = 24
+MAX_DECISION_CHARS = 320
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionRecord:
+    """Latest explicit D[n] choice derived from the durable verbatim inbox."""
+
+    id: str
+    choice: str
+    source_seq: int
+    source_sha256: str
+
+    def compact_line(self) -> str:
+        choice = self.choice.strip()
+        if len(choice) > MAX_DECISION_CHARS:
+            choice = choice[: MAX_DECISION_CHARS - 1].rstrip() + "…"
+        return f"{self.id}: {choice} [request:{self.source_seq}]"
 
 
 class CaptureReceiptStatus(str, Enum):
@@ -289,10 +313,31 @@ class RequestLedger:
             records.append(RequestRecord(**value))
         return tuple(records)
 
+    def decisions(self, binding: RunBinding) -> tuple[DecisionRecord, ...]:
+        """Return the latest value of each explicit D[n] decision.
+
+        The verbatim inbox remains authoritative. This compact view is rebuilt
+        deterministically, so it cannot drift into a second source of truth.
+        """
+
+        latest: dict[str, DecisionRecord] = {}
+        for record in self.records(binding):
+            for match in _DECISION_RE.finditer(record.text):
+                decision_id = match.group(1).upper()
+                latest[decision_id] = DecisionRecord(
+                    id=decision_id,
+                    choice=match.group(2).strip(),
+                    source_seq=record.seq,
+                    source_sha256=_text_digest(record.text),
+                )
+        ordered = sorted(latest.values(), key=lambda item: item.source_seq)
+        return tuple(ordered[-MAX_DECISIONS_IN_CONTEXT:])
+
 
 __all__ = [
     "CaptureReceipt",
     "CaptureReceiptStatus",
+    "DecisionRecord",
     "RequestLedger",
     "RequestRecord",
     "UnsafeLedgerPathError",

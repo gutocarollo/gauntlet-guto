@@ -419,13 +419,19 @@ def _build_capsule(root: Path, activation: SessionActivation) -> ContextCapsule:
             "persisted run lacks approval for the exact contract hash and version"
         )
 
+    request_ledger = RequestLedger(root / ".gauntlet" / "requests")
+    adopted_decisions = tuple(
+        decision.compact_line()
+        for decision in request_ledger.decisions(binding)
+    )
+
     existing = hydrate(store.run_dir(binding.run_id) / "capsule.json", binding)
     if existing is not None and existing.contract_hash == contract.contract_hash:
         return ContextCapsule.build(
             binding,
             contract,
             state,
-            decisions=existing.decisions,
+            decisions=tuple(dict.fromkeys((*existing.decisions, *adopted_decisions))),
             evidence_refs=existing.evidence_refs,
             gaps=existing.gaps,
             next_action=existing.next_action,
@@ -444,7 +450,7 @@ def _build_capsule(root: Path, activation: SessionActivation) -> ContextCapsule:
         binding,
         contract,
         state,
-        decisions=(f"approved contract {contract.contract_hash}",),
+        decisions=(f"approved contract {contract.contract_hash}", *adopted_decisions),
         evidence_refs=(f".gauntlet/runs/{binding.run_id}/events.jsonl",),
         gaps=gaps,
         next_action=next_action,

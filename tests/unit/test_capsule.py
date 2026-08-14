@@ -98,6 +98,25 @@ def test_request_ledger_keeps_first_anchor_and_appends_amendments(tmp_path: Path
     ]
 
 
+def test_request_ledger_derives_latest_compact_decisions_without_losing_raw_text(
+    tmp_path: Path,
+) -> None:
+    binding, _, _ = _run(tmp_path)
+    ledger = RequestLedger(tmp_path / "requests")
+    ledger.capture(binding, "ORIGINAL request verbatim")
+    ledger.capture(binding, "D24 - A.")
+    ledger.capture(binding, "D23 — keep commits and avoid a complex Git policy")
+    ledger.capture(binding, "D24: C, superseding the earlier choice")
+
+    decisions = ledger.decisions(binding)
+
+    assert [(item.id, item.choice, item.source_seq) for item in decisions] == [
+        ("D23", "keep commits and avoid a complex Git policy", 3),
+        ("D24", "C, superseding the earlier choice", 4),
+    ]
+    assert ledger.records(binding)[1].text == "D24 - A."
+
+
 def test_request_ledger_rejects_symlinked_scope_without_external_mutation(
     tmp_path: Path,
 ) -> None:

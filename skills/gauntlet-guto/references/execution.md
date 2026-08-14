@@ -53,6 +53,9 @@ invokes `$gauntlet-guto resume <run-id>`.
    partial result; it does not start another fixed round.
 10. Persist a short capsule with objective/hash, decisions, evidence refs, gaps,
     artifact refs and the single next action before compaction or handoff.
+    Explicit `D[n]` answers are derived from the durable verbatim inbox; the
+    latest value per decision ID enters the capsule with its request sequence,
+    while the raw request text stays out of the normal reinjection path.
 
 Continue these steps without another user gate while they remain inside the
 approved objective, proof contracts, boundaries and budget. A material contract
