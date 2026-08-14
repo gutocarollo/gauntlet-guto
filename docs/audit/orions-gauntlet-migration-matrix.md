@@ -722,9 +722,10 @@ Há duas interpretações diferentes, e misturá-las produziria um claim falso:
    Isso está implementado como contrato operacional em [`SKILL.md`](../../skills/gauntlet-guto/SKILL.md),
    linhas 18–41.
 2. **Programa autônomo independente:** não está implementado. A CLI não possui
-   comando `run`; `SoloLoop.run()` executa uma aresta; `GutoAdapter` só descobre
-   capabilities. Não há daemon, model SDK, Agents SDK, generic DAG runner ou
-   processo que convoque Codex/Claude sozinho.
+   comando `run`; `SoloLoop.run()` executa uma aresta e o
+   `ExecutionGraphRouter` escolhe a próxima aresta Guto, mas quem invoca a skill
+   continua sendo o root. Não há daemon, model SDK, Agents SDK, generic DAG
+   runner ou processo que convoque Codex/Claude sozinho.
 
 Portanto, a automação atual é **Codex-hosted e policy-assisted**, não um
 orquestrador standalone. Essa escolha evita API paga e respeita a subscription,
@@ -904,8 +905,9 @@ Estes itens impedem que o relatório transforme intenção em claim de paridade:
 4. WorkPackages, checkpoints, registry e tentativas são policy objects em
    memória. `RunState` persiste identidade/status, não current package, failed
    approaches, strategy, score delta ou remaining work (B21).
-5. `SoloLoop` executa uma aresta e não chama automaticamente fan-out/critic ou
-   a próxima aresta. A autonomia end-to-end depende do root Codex (B21).
+5. `SoloLoop` executa uma aresta; `ExecutionGraphRouter` escolhe
+   Build→Verify→Review, reparo bloqueante ou conclusão. A travessia real ainda é
+   feita pelo root Codex e a persistência granular continua em B21.
 6. Não existe integrator/smoothing executor, apenas responsabilidade textual do
    root (B22).
 7. O benchmark não mede tokens, quota, cache hit, qualidade de modelo ou custo

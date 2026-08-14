@@ -16,8 +16,11 @@ um budget de admissão de 7.200 segundos.
 ## O contrato em uma frase
 
 ```text
-$gauntlet-guto -> MetaPrompt -> plano + uma revisão independente -> aprovar hash
-               -> executar/provar/criticar por trigger -> reparar ou backlog
+$gauntlet-guto -> MetaPrompt -> METAPROMPT_READY -> agente fresco
+               -> plano + uma revisão independente -> aprovar hash
+               -> guto-build -> guto-verify -> guto-review
+                      ^              bloqueante |   não bloqueante -> backlog
+                      +-------------------------+
 ```
 
 Uma pergunta comum não ativa o workflow nem cria `.gauntlet/`. Depois da
@@ -84,11 +87,13 @@ $gauntlet-guto implemente <resultado desejado> e prove <critérios observáveis>
 
 O fluxo preserva o pedido verbatim e produz três ciclos. Primeiro,
 `context-engineering` → `idea-refine` → entrevista/clarificação material geram o
-MetaPrompt com Goal e Real Bar. Depois, uma identidade fresca gera o plano,
-aplica `planning-and-task-breakdown` e recebe exatamente uma revisão final
-independente. Só então o sistema apresenta `PLAN_READY` com o hash exato. Após
-a aprovação, o root executa autonomamente; apenas achados bloqueantes retornam
-para reparo, enquanto os demais entram no backlog explícito.
+MetaPrompt com Goal e Real Bar e encerram em `METAPROMPT_READY`. O usuário inicia
+o segundo ciclo numa identidade fresca, que executa o MetaPrompt, itera
+clarificação/breakdown e recebe uma revisão final independente. Só então o
+sistema apresenta `PLAN_READY` com o hash exato. Após a aprovação, o root
+atravessa de fato `guto-build → guto-verify → guto-review`; apenas achados
+`CRITICAL`, `BLOCKING`, `HIGH` ou `REQUIRED` voltam ao Build. Os demais entram
+no backlog explícito e não criam outra rodada.
 
 Inspeção local é read-only:
 

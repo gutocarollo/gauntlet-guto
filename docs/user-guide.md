@@ -21,16 +21,23 @@ O fluxo normal é:
 
 ```text
 prompt explícito
+  -> idea-refine <-> interview-me/clarification-plan
+  -> METAPROMPT_READY -> agente fresco
+  -> clarification-plan <-> planning-and-task-breakdown -> 1 plan review
   -> DRAFT com objective + criteria + proof contracts + boundaries
   -> PLAN_READY e aprovação humana do hash exato
   -> ACTIVE e binding da sessão
-  -> SCHEDULE -> WORK -> VERIFY -> [CRITIC quando necessário]
+  -> guto-build -> guto-verify -> guto-review
+          ^          bloqueante |   não bloqueante -> backlog
+          +---------------------+
   -> SATISFIED | PARTIAL | STOPPED
 ```
 
-O único gate humano obrigatório é a aprovação da definição. A execução não para
-entre fases normais. O root volta a `PLAN_READY` somente quando precisa mudar
-materialmente o contrato aprovado.
+O usuário encerra o primeiro ciclo no MetaPrompt e inicia o segundo em outro
+agente. O segundo termina em `PLAN_READY`; a aprovação daquele hash é o último
+gate antes da execução. No terceiro ciclo, o root invoca a próxima Guto Skill em
+vez de apenas sugeri-la. Não há parada entre Build, Verify e Review comuns. O
+root volta a `PLAN_READY` somente quando precisa mudar materialmente o contrato.
 
 ## 2. Instalar o plugin
 
@@ -547,7 +554,8 @@ do plugin ainda precisa ser verificada na superfície Codex.
   Claude e o projeto não compra API para simular isso.
 - Não existe telemetria causal de billing/quota da subscription.
 - Não existe dashboard ou background runner; `pause`/`resume` são estado local.
-- Não existe Council obrigatório, reviewer count, second judge ou graph engine.
+- Não existe Council obrigatório, reviewer count, second judge ou engine genérica
+  de DAG. Há apenas o router pequeno do graph loop Guto executado pelo root.
 - Não existe garantia de reattach cross-session de subagent.
 - Não existe política pronta de redaction/exclusão de memória.
 - Não existe claim de economia até o piloto real satisfazer qualidade e

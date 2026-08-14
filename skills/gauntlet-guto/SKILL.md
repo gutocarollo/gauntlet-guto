@@ -1,51 +1,49 @@
 ---
 name: gauntlet-guto
-description: Use only when the user explicitly invokes `$gauntlet-guto` to define or execute a bounded, hash-approved plan. Do not select for ordinary questions or coding tasks.
+description: Explicit three-cycle MetaPrompt, plan, and autonomous execution graph. Use only when the user invokes `$gauntlet-guto`.
 ---
 
 # Gauntlet Guto
 
-Start this workflow only from the explicit `$gauntlet-guto` invocation. Read
-[Definition and approval](references/definition.md) completely before changing
-definition state or accepting an approval.
+Start only from explicit `$gauntlet-guto`. Read [Definition and approval](references/definition.md)
+before changing definition or approval state.
 
 ## Three-cycle contract
 
-1. **MetaPrompt:** run `context-engineering` first. Refine the initial request with
-   `idea-refine`, then use `interview-me` or `clarification-plan` only for material
-   ambiguity. Persist Goal, Real Bar, Rules, Boundaries, accepted amendments,
-   source refs and the resulting MetaPrompt. No product implementation is allowed.
-2. **Plan:** a fresh planning identity executes the MetaPrompt. Resolve remaining
-   material ambiguity with `clarification-plan`, then use
-   `planning-and-task-breakdown`, then one independent final plan review.
+1. **MetaPrompt:** use `context-engineering` to seed discovery, then actually loop
+   `idea-refine ↔ interview-me/clarification-plan` until Goal, Real Bar, Rules,
+   Boundaries and material decisions are explicit. Persist the MetaPrompt, return
+   `METAPROMPT_READY`, and stop this cycle without implementing product code.
+2. **Plan:** in the fresh agent started by the user, execute that exact MetaPrompt.
+   Actually loop `clarification-plan ↔ planning-and-task-breakdown` until the plan
+   is decision-complete, then obtain one independent final plan review.
 3. Present the exact current plan/contract hash with literal status `PLAN_READY`,
-   then end the turn. A stale or missing hash leaves the run in `DRAFT`.
-4. After the exact hash is approved and status becomes `ACTIVE`, continue
-   autonomously inside the approved contract. Do not request approval between
-   ordinary work or verification steps.
-5. **Execution:** implement the smallest coherent package, run deterministic proof
-   first, and invoke a blind/bounded critic only on a material trigger. Findings
-   Blocking findings cause targeted repair/re-verification; others become backlog.
-6. Return to `PLAN_READY` only when Goal, Real Bar, criteria, boundaries, or budget
+   then end this cycle. A stale or missing hash leaves the run in `DRAFT`.
+4. After the exact hash is approved and status becomes `ACTIVE`, run the automatic
+   `guto-build → guto-verify → guto-review` graph. Do not merely suggest the next
+   edge: invoke the selected skill now and continue in the same run.
+5. A `CRITICAL`, `BLOCKING`, `HIGH`, or `REQUIRED` finding routes to the smallest
+   useful repair and then Verify/Review again. Every other finding is appended to
+   the explicit backlog and never forces another execution pass.
+6. Finish only when every approved criterion has current passing evidence and no
+   blocking finding remains. There is no iteration counter or reviewer quorum.
+7. Return to `PLAN_READY` only when Goal, Real Bar, criteria, boundaries, or budget
    must change materially. The replacement contract receives a new hash.
 
 ## Execution discipline
 
 - Resume an already `ACTIVE` run without asking for the same approval again.
-- Choose the smallest action and evidence capable of advancing an unproven
-  criterion. Delegation is optional.
+- Every installed Guto Skill is a composable node that may route to any node,
+  including itself. Node order is policy, not access.
+- Choose the smallest action and evidence that advances an unproven criterion.
 - Keep request, contract, state, evidence, gaps, and next action bound to the run.
 - Preserve existing commits and unrelated working-tree changes.
 - Pause only for a material contract change, an unavailable required credential,
   or an irreversible action outside the approved boundaries.
 - `gauntlet-guto pause <run-id> --reason <text>` pauses for 24 hours by default;
   expiry never resumes work without an explicit `resume`.
-- The repository-wiki profile is conditional, never a universal gate.
-- Never claim a missing runtime capability or unsupported result.
+- Repository-wiki is conditional. Never claim unsupported runtime results.
 
 After activation, read [Autonomous execution protocol](references/execution.md)
-completely. Read the phase-routing reference when selecting an installed Guto
-Skill, and read the critic policy only when a material critic trigger exists.
-
-The references own command syntax and detailed policies; do not copy that detail
-back into this file or repeatedly inject it into every specialist.
+and [Skill graph routing](references/phase-routing.md) completely. Read critic
+policy only on a material trigger; keep its detail out of unrelated contexts.

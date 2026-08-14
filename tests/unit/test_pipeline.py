@@ -6,6 +6,8 @@ from gauntlet_guto.pipeline import (
     ArtifactStatus,
     CriterionResult,
     ExecutionAction,
+    ExecutionGraphRouter,
+    GraphNode,
     ExecutionPolicy,
     Finding,
     FindingDisposition,
@@ -232,3 +234,74 @@ def test_cycle_three_completion_requires_all_criteria_and_zero_blockers() -> Non
     assert complete.is_complete
     assert incomplete.action is ExecutionAction.VERIFY_REMAINING
     assert not incomplete.is_complete
+
+
+def test_cycle_three_graph_actually_traverses_build_verify_review() -> None:
+    router = ExecutionGraphRouter()
+
+    assert router.start().node is GraphNode.BUILD
+    assert router.after_build().node is GraphNode.VERIFY
+    assert router.after_verify().node is GraphNode.REVIEW
+
+
+def test_cycle_three_graph_repairs_only_blockers_and_backlogs_the_rest() -> None:
+    router = ExecutionGraphRouter()
+    findings = (
+        Finding(
+            id="finding-blocking",
+            criterion_id="criterion-a",
+            severity=FindingSeverity.HIGH,
+            summary="The implementation still violates criterion A.",
+            evidence_refs=("artifacts/evidence/a.json",),
+            target_refs=("src/a.py",),
+        ),
+        Finding(
+            id="finding-later",
+            criterion_id="criterion-b",
+            severity=FindingSeverity.MEDIUM,
+            summary="A non-blocking cleanup remains.",
+            evidence_refs=("artifacts/evidence/b.json",),
+        ),
+    )
+
+    repair = router.after_review(
+        criterion_results=(
+            CriterionResult("criterion-a", passed=False),
+            CriterionResult("criterion-b", passed=True),
+        ),
+        findings=findings,
+    )
+
+    assert repair.node is GraphNode.BUILD
+    assert repair.target_refs == ("src/a.py",)
+    assert tuple(item.finding_id for item in repair.backlog) == ("finding-later",)
+
+    complete = router.after_review(
+        criterion_results=(
+            CriterionResult("criterion-a", passed=True),
+            CriterionResult("criterion-b", passed=True),
+        ),
+        findings=(findings[1],),
+    )
+
+    assert complete.node is GraphNode.COMPLETE
+    assert tuple(item.finding_id for item in complete.backlog) == ("finding-later",)
+
+
+def test_cycle_three_graph_has_no_fixed_review_round_limit() -> None:
+    router = ExecutionGraphRouter()
+    blocking = Finding(
+        id="finding-repeatable",
+        criterion_id="criterion-a",
+        severity=FindingSeverity.CRITICAL,
+        summary="Keep repairing while this blocker remains real.",
+        evidence_refs=("artifacts/evidence/a.json",),
+        target_refs=("src/a.py",),
+    )
+
+    for _ in range(12):
+        transition = router.after_review(
+            criterion_results=(CriterionResult("criterion-a", passed=False),),
+            findings=(blocking,),
+        )
+        assert transition.node is GraphNode.BUILD

@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SKILL_PATH = ROOT / "skills/gauntlet-guto/SKILL.md"
 DEFINITION_PATH = ROOT / "skills/gauntlet-guto/references/definition.md"
+PHASE_ROUTING_PATH = ROOT / "skills/gauntlet-guto/references/phase-routing.md"
 OPENAI_METADATA_PATH = ROOT / "skills/gauntlet-guto/agents/openai.yaml"
 PLUGIN_MANIFEST_PATH = ROOT / ".codex-plugin/plugin.json"
 MARKETPLACE_PATH = ROOT / ".agents/plugins/marketplace.json"
@@ -116,3 +117,17 @@ def test_r_skl_001_package_has_no_global_or_unsupported_orchestration() -> None:
     if plugin_hooks.exists():
         hooks = json.loads(plugin_hooks.read_text(encoding="utf-8")).get("hooks", {})
         assert "Stop" not in hooks
+
+
+def test_f_skl_002_three_cycles_invoke_composable_skills_instead_of_stopping_at_edges() -> None:
+    skill = _read(SKILL_PATH)
+    routing = _read(PHASE_ROUTING_PATH)
+    corpus = f"{skill}\n{routing}".casefold()
+
+    assert "idea-refine ↔ interview-me/clarification-plan" in corpus
+    assert "clarification-plan ↔ planning-and-task-breakdown" in corpus
+    assert "guto-build → guto-verify → guto-review" in corpus
+    assert "invoke the selected skill now" in corpus
+    assert "do not merely suggest" in corpus
+    assert "never invokes them" not in corpus
+    assert "fixed review rounds" not in corpus

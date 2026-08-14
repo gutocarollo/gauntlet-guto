@@ -22,9 +22,10 @@ invokes `$gauntlet-guto resume <run-id>`.
    stop `PARTIAL` or `STOPPED` honestly. Pass the exact remaining allowance as
    the action timeout to every worker/verifier command; the executor must enforce
    it. Recheck before verification and reject evidence returned after the deadline.
-3. Work directly in the root thread by default. Use `guto-build` when installed;
-   otherwise perform the same small implementation natively. Do not delegate
-   because a task sounds complex or because a slot is idle.
+3. Work directly in the root thread by default. Invoke `guto-build` when
+   installed; otherwise perform the same small implementation natively. After
+   its handoff, invoke `guto-verify` rather than stopping at a suggested edge.
+   Do not delegate because a task sounds complex or because a slot is idle.
 4. Fan out only ready packages whose dependencies, writes, resources, mutable
    state and decisions are pairwise independent. Give each builder one ownership
    boundary, criterion subset, artifact list and return schema. Join before
@@ -35,11 +36,14 @@ invokes `$gauntlet-guto resume <run-id>`.
    children. Do not call another provider through a paid API.
 6. Run deterministic proof contracts first through `guto-verify` when installed
    or the native equivalent. Evidence must name its input revision and be fresh.
-   Reject hard failures, missing proof and regression of the best-known result.
-7. Read [Critic policy](critic-policy.md) only when a listed material trigger is
-   present. A low-risk deterministic pass skips critic. A critic sees the actual
-   artifact, rubric and evidence, never builder reasoning or transcript. Apply a
-   supported finding once and recheck only the affected evidence.
+   Reject hard failures, missing proof and regression of the best-known result,
+   then invoke `guto-review` with the artifact and evidence.
+7. `guto-review` classifies findings. `CRITICAL`, `BLOCKING`, `HIGH`, and
+   `REQUIRED` route to targeted `guto-build → guto-verify → guto-review` repair;
+   lower severities enter backlog without another pass. Read [Critic
+   policy](critic-policy.md) only when a listed material trigger exists. A
+   low-risk deterministic pass may skip a separate critic; `guto-review` still
+   closes the requested graph wave.
 8. On an accepted checkpoint, keep the authoritative result local first. When
    Hindsight is enabled, enqueue only a derived whitelisted event; recall is a
    bounded untrusted hint and retain/flush stays outside the critical path.

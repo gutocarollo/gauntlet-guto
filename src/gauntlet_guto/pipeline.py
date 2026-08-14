@@ -68,6 +68,15 @@ class ExecutionAction(StrEnum):
     COMPLETE = "COMPLETE"
 
 
+class GraphNode(StrEnum):
+    """Executable Cycle 3 nodes exposed to the root orchestrator."""
+
+    BUILD = "guto-build"
+    VERIFY = "guto-verify"
+    REVIEW = "guto-review"
+    COMPLETE = "complete"
+
+
 def _text(value: str, *, field_name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise PipelineError(f"{field_name} must be a non-empty string")
@@ -582,4 +591,71 @@ class ExecutionPolicy:
             dispositions=tuple(dispositions),
             backlog=tuple(backlog),
             failed_criterion_ids=failed,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class GraphTransition:
+    """The next real skill edge and the evidence that selected it."""
+
+    node: GraphNode
+    backlog: tuple[BacklogEntry, ...] = ()
+    target_refs: tuple[str, ...] = ()
+
+
+class ExecutionGraphRouter:
+    """Route the automatic Build → Verify → Review convergence loop.
+
+    This object selects edges; the Codex root invokes the named skill.  It has
+    no review-round counter: evidence and blocking severity decide convergence.
+    """
+
+    def __init__(self, policy: ExecutionPolicy | None = None) -> None:
+        self.policy = policy or ExecutionPolicy()
+
+    def start(self) -> GraphTransition:
+        return GraphTransition(GraphNode.BUILD)
+
+    def after_build(self) -> GraphTransition:
+        return GraphTransition(GraphNode.VERIFY)
+
+    def after_verify(self) -> GraphTransition:
+        return GraphTransition(GraphNode.REVIEW)
+
+    def after_review(
+        self,
+        *,
+        criterion_results: Sequence[CriterionResult],
+        findings: Sequence[Finding],
+    ) -> GraphTransition:
+        decision = self.policy.evaluate(
+            criterion_results=criterion_results,
+            findings=findings,
+        )
+        if decision.action is ExecutionAction.TARGETED_REPAIR_REVERIFY:
+            targets = tuple(
+                sorted(
+                    {
+                        target
+                        for disposition in decision.dispositions
+                        if disposition.disposition
+                        is FindingDisposition.REPAIR_REVERIFY
+                        for target in disposition.target_refs
+                    }
+                )
+            )
+            return GraphTransition(
+                node=GraphNode.BUILD,
+                backlog=decision.backlog,
+                target_refs=targets,
+            )
+        if decision.action is ExecutionAction.VERIFY_REMAINING:
+            return GraphTransition(
+                node=GraphNode.VERIFY,
+                backlog=decision.backlog,
+                target_refs=decision.failed_criterion_ids,
+            )
+        return GraphTransition(
+            node=GraphNode.COMPLETE,
+            backlog=decision.backlog,
         )
