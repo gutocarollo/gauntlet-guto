@@ -25,6 +25,11 @@ import zipfile
 
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
+PUBLIC_SCHEMA_PATHS = (
+    "schemas/evidence.schema.json",
+    "schemas/run.schema.json",
+    "schemas/state.schema.json",
+)
 SUPPORTED_HOOK_EVENTS = frozenset(
     {"UserPromptSubmit", "PreCompact", "SessionStart"}
 )
@@ -352,9 +357,9 @@ def _validate_no_executable_provider(root: Path, collector: Collector) -> None:
         if not base.exists():
             continue
         for path in sorted(base.rglob("*.py")):
-            if path.resolve() == Path(__file__).resolve():
-                continue
             relative = path.relative_to(root).as_posix()
+            if relative == "scripts/validate_package.py":
+                continue
             lowered_parts = {part.casefold() for part in path.relative_to(root).parts}
             collector.check(lowered_parts.isdisjoint({"claude", "anthropic", "council"}), "EXE003", relative, "provider/Council executable path is forbidden")
             try:
@@ -482,6 +487,19 @@ def _validate_source_hygiene(root: Path, collector: Collector) -> None:
     )
 
 
+def _validate_schema_inventory(root: Path, collector: Collector) -> None:
+    """Require source-only schemas on the checkout/sdist distribution surface."""
+
+    for schema_path in PUBLIC_SCHEMA_PATHS:
+        schema = _read_json(root, schema_path, collector)
+        collector.check(
+            _mapping(schema) is not None,
+            "SCH001",
+            schema_path,
+            "public schema must exist as a valid JSON object",
+        )
+
+
 def validate_repository(root: str | Path = DEFAULT_ROOT) -> tuple[Issue, ...]:
     """Return all source/plugin validation issues without mutating the checkout."""
 
@@ -499,6 +517,7 @@ def validate_repository(root: str | Path = DEFAULT_ROOT) -> tuple[Issue, ...]:
     _validate_no_executable_provider(repository, collector)
     _validate_backlog(repository, collector)
     _validate_source_hygiene(repository, collector)
+    _validate_schema_inventory(repository, collector)
     return tuple(sorted(set(collector.issues)))
 
 
@@ -511,11 +530,32 @@ class ArchiveMember:
     read: Callable[[], bytes]
 
 
+def _read_zip_member(
+    archive: Path,
+    index: int,
+    expected_name: str,
+    expected_size: int,
+) -> bytes:
+    """Read one already-approved ZIP member with a hard decompression bound."""
+
+    with zipfile.ZipFile(archive) as handle:
+        infos = handle.infolist()
+        if index >= len(infos):
+            raise zipfile.BadZipFile("archive member inventory changed")
+        info = infos[index]
+        if info.filename != expected_name or info.file_size != expected_size:
+            raise zipfile.BadZipFile("archive member metadata changed")
+        with handle.open(info) as stream:
+            data = stream.read(ARCHIVE_MEMBER_LIMIT + 1)
+    if len(data) != expected_size:
+        raise zipfile.BadZipFile("archive member size does not match metadata")
+    return data
+
+
 def _zip_members(archive: Path) -> list[ArchiveMember]:
     members: list[ArchiveMember] = []
     with zipfile.ZipFile(archive) as handle:
-        for info in handle.infolist():
-            data = handle.read(info) if not info.is_dir() and info.file_size <= ARCHIVE_MEMBER_LIMIT else b""
+        for index, info in enumerate(handle.infolist()):
             unix_mode = info.external_attr >> 16
             unsafe_type = "symbolic link" if stat.S_ISLNK(unix_mode) else None
             members.append(
@@ -524,31 +564,54 @@ def _zip_members(archive: Path) -> list[ArchiveMember]:
                     info.file_size,
                     not info.is_dir(),
                     unsafe_type,
-                    lambda data=data: data,
+                    lambda archive=archive, index=index, name=info.filename, size=info.file_size: _read_zip_member(
+                        archive, index, name, size
+                    ),
                 )
             )
     return members
 
 
+def _read_tar_member(
+    archive: Path,
+    index: int,
+    expected_name: str,
+    expected_size: int,
+) -> bytes:
+    """Read one already-approved TAR member with a hard decompression bound."""
+
+    with tarfile.open(archive, mode="r:*") as handle:
+        infos = handle.getmembers()
+        if index >= len(infos):
+            raise tarfile.ReadError("archive member inventory changed")
+        info = infos[index]
+        if info.name != expected_name or info.size != expected_size or not info.isfile():
+            raise tarfile.ReadError("archive member metadata changed")
+        extracted = handle.extractfile(info)
+        if extracted is None:
+            raise tarfile.ReadError("archive file member cannot be read")
+        data = extracted.read(ARCHIVE_MEMBER_LIMIT + 1)
+    if len(data) != expected_size:
+        raise tarfile.ReadError("archive member size does not match metadata")
+    return data
+
+
 def _tar_members(archive: Path) -> list[ArchiveMember]:
     members: list[ArchiveMember] = []
     with tarfile.open(archive, mode="r:*") as handle:
-        for info in handle.getmembers():
+        for index, info in enumerate(handle.getmembers()):
             unsafe_type = None
             if not (info.isfile() or info.isdir()):
                 unsafe_type = "link/device/special member"
-            data = b""
-            if info.isfile() and info.size <= ARCHIVE_MEMBER_LIMIT:
-                extracted = handle.extractfile(info)
-                if extracted is not None:
-                    data = extracted.read(ARCHIVE_MEMBER_LIMIT + 1)
             members.append(
                 ArchiveMember(
                     info.name,
                     info.size,
                     info.isfile(),
                     unsafe_type,
-                    lambda data=data: data,
+                    lambda archive=archive, index=index, name=info.name, size=info.size: _read_tar_member(
+                        archive, index, name, size
+                    ),
                 )
             )
     return members
@@ -586,7 +649,21 @@ def _archive_source_is_executable(path: PurePosixPath) -> bool:
 def _validate_member_content(member: ArchiveMember, logical: PurePosixPath, archive: Path, collector: Collector) -> None:
     if not member.is_file or member.size > ARCHIVE_MEMBER_LIMIT:
         return
-    data = member.read()
+    try:
+        data = member.read()
+    except (
+        OSError,
+        KeyError,
+        RuntimeError,
+        tarfile.TarError,
+        zipfile.BadZipFile,
+    ) as exc:
+        collector.fail(
+            "ARC003",
+            f"{archive}:{member.name}",
+            f"cannot read approved archive member: {exc}",
+        )
+        return
     for pattern in HIGH_CONFIDENCE_SECRET_PATTERNS:
         collector.check(pattern.search(data) is None, "ARC010", f"{archive}:{member.name}", "high-confidence secret material found")
     if (
@@ -640,6 +717,7 @@ def _validate_sdist_contents(root: Path, archive: Path, logical_names: set[str],
         "LICENSE",
         "README.md",
         "pyproject.toml",
+        *PUBLIC_SCHEMA_PATHS,
         *{
             (PurePosixPath("src/gauntlet_guto") / path.relative_to(root / "src" / "gauntlet_guto").as_posix()).as_posix()
             for path in (root / "src" / "gauntlet_guto").rglob("*.py")
@@ -673,19 +751,28 @@ def validate_archive(archive: str | Path, root: str | Path = DEFAULT_ROOT) -> tu
         return tuple(collector.issues)
 
     total_size = sum(max(member.size, 0) for member in members)
-    collector.check(total_size <= ARCHIVE_TOTAL_LIMIT, "ARC004", str(path), f"uncompressed archive exceeds {ARCHIVE_TOTAL_LIMIT} bytes")
+    metadata_safe = total_size <= ARCHIVE_TOTAL_LIMIT
+    collector.check(metadata_safe, "ARC004", str(path), f"uncompressed archive exceeds {ARCHIVE_TOTAL_LIMIT} bytes")
     seen: set[str] = set()
     logical_names: set[str] = set()
+    approved_content: list[tuple[ArchiveMember, PurePosixPath]] = []
     for member in members:
         safe = _safe_archive_path(member.name)
         collector.check(safe is not None, "ARC005", f"{path}:{member.name}", "unsafe or non-portable archive path")
         if safe is None:
+            metadata_safe = False
             continue
         normalised = safe.as_posix()
-        collector.check(normalised not in seen, "ARC006", f"{path}:{member.name}", "duplicate archive member")
+        unique = normalised not in seen
+        collector.check(unique, "ARC006", f"{path}:{member.name}", "duplicate archive member")
+        metadata_safe = metadata_safe and unique
         seen.add(normalised)
-        collector.check(member.unsafe_type is None, "ARC007", f"{path}:{member.name}", member.unsafe_type or "unsafe archive member")
-        collector.check(member.size <= ARCHIVE_MEMBER_LIMIT, "ARC008", f"{path}:{member.name}", f"member exceeds {ARCHIVE_MEMBER_LIMIT} bytes")
+        safe_type = member.unsafe_type is None
+        collector.check(safe_type, "ARC007", f"{path}:{member.name}", member.unsafe_type or "unsafe archive member")
+        metadata_safe = metadata_safe and safe_type
+        safe_size = 0 <= member.size <= ARCHIVE_MEMBER_LIMIT
+        collector.check(safe_size, "ARC008", f"{path}:{member.name}", f"member size must be between 0 and {ARCHIVE_MEMBER_LIMIT} bytes")
+        metadata_safe = metadata_safe and safe_size
         logical = _archive_logical_path(safe)
         logical_names.add(logical.as_posix())
         lowered_parts = {part.casefold() for part in logical.parts}
@@ -702,12 +789,22 @@ def validate_archive(archive: str | Path, root: str | Path = DEFAULT_ROOT) -> tu
             for token in ("claude", "council", "anthropic")
         )
         collector.check(not executable_provider_path, "ARC016", f"{path}:{member.name}", "executable Claude/Council/model adapter must not ship")
-        _validate_member_content(member, logical, path, collector)
+        path_safe = not (
+            forbidden_runtime
+            or forbidden_secret
+            or raw_transcript
+            or executable_provider_path
+        )
+        metadata_safe = metadata_safe and path_safe
+        approved_content.append((member, logical))
 
     if kind == "wheel":
         _validate_wheel_contents(repository, path, logical_names, collector)
     elif kind == "sdist":
         _validate_sdist_contents(repository, path, logical_names, collector)
+    if metadata_safe:
+        for member, logical in approved_content:
+            _validate_member_content(member, logical, path, collector)
     return tuple(sorted(set(collector.issues)))
 
 

@@ -296,6 +296,9 @@ class RunState:
     contract_version: int
     created_at: str
     updated_at: str
+    approved_hash: str | None = None
+    approved_version: int | None = None
+    approved_at: str | None = None
 
     def __post_init__(self) -> None:
         validate_identifier(self.run_id, field_name="run_id")
@@ -312,6 +315,47 @@ class RunState:
             raise ContractError("contract_version must be a positive integer")
         _non_empty(self.created_at, field_name="created_at")
         _non_empty(self.updated_at, field_name="updated_at")
+        approval_values = (
+            self.approved_hash,
+            self.approved_version,
+            self.approved_at,
+        )
+        if any(value is not None for value in approval_values) and not all(
+            value is not None for value in approval_values
+        ):
+            raise ContractError(
+                "approved_hash, approved_version, and approved_at must be set together"
+            )
+        if self.approved_hash is not None:
+            if not re.fullmatch(r"[0-9a-f]{64}", self.approved_hash):
+                raise ContractError(
+                    "approved_hash must be a lowercase SHA-256 hex digest"
+                )
+            if (
+                isinstance(self.approved_version, bool)
+                or not isinstance(self.approved_version, int)
+                or self.approved_version < 1
+            ):
+                raise ContractError("approved_version must be a positive integer")
+            _non_empty(self.approved_at, field_name="approved_at")
+        if self.status is RunStatus.DRAFT and any(
+            value is not None for value in approval_values
+        ):
+            raise ContractError("DRAFT state must not carry an approval")
+
+    def approved_for(self, contract: RunContract) -> bool:
+        """Return whether this non-draft state proves this exact contract approval."""
+
+        return (
+            self.status is not RunStatus.DRAFT
+            and self.run_id == contract.run_id
+            and self.session_id == contract.session_id
+            and self.contract_hash == contract.contract_hash
+            and self.contract_version == contract.version
+            and self.approved_hash == contract.contract_hash
+            and self.approved_version == contract.version
+            and self.approved_at is not None
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -322,6 +366,9 @@ class RunState:
             "contract_version": self.contract_version,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "approved_hash": self.approved_hash,
+            "approved_version": self.approved_version,
+            "approved_at": self.approved_at,
         }
 
     def canonical_json(self) -> str:
@@ -337,6 +384,9 @@ class RunState:
             contract_version=value["contract_version"],
             created_at=value["created_at"],
             updated_at=value["updated_at"],
+            approved_hash=value.get("approved_hash"),
+            approved_version=value.get("approved_version"),
+            approved_at=value.get("approved_at"),
         )
 
     @classmethod

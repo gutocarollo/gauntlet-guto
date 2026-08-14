@@ -28,5 +28,25 @@
       "license": "CC-BY-SA-4.0",
       "copied_files": []
     }
+  ],
+  "research_sources": [
+    {
+      "name": "Claude-of-Duty",
+      "repository": "https://github.com/mshumer/Claude-of-Duty",
+      "snapshot": "d9b237b75c9304ab8d9ef4cfa0c3568c7c11a853",
+      "relationship": "empirical case study; no source copied"
+    },
+    {
+      "name": "cgraves09/gauntlet",
+      "repository": "https://github.com/cgraves09/gauntlet",
+      "snapshot": "0840de7e5e4e82da8eb700a4658f643ea1d66993",
+      "relationship": "adjacent implementation research; no source copied"
+    },
+    {
+      "name": "jjuraszek/pi-gauntlet",
+      "repository": "https://github.com/jjuraszek/pi-gauntlet",
+      "snapshot": "a4d4226a721d0856ce107283814b68b20c61720f",
+      "relationship": "adjacent implementation research; no source copied"
+    }
   ]
 }

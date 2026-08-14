@@ -80,6 +80,9 @@ def _definition() -> tuple[RunContract, RunState, WorkPackage]:
         contract_version=contract.version,
         created_at="2026-08-13T21:10:00Z",
         updated_at="2026-08-13T21:10:00Z",
+        approved_hash=contract.contract_hash,
+        approved_version=contract.version,
+        approved_at="2026-08-13T21:10:00Z",
     )
     package = WorkPackage(
         id="memory-package",
@@ -112,10 +115,12 @@ def _run(
     contract, state, package = _definition()
     observed: list[EvidenceRecord] = []
 
-    def work(_: WorkPackage) -> WorkResult:
+    def work(_: WorkPackage, timeout_seconds: float) -> WorkResult:
+        assert timeout_seconds > 0
         return WorkResult(ARTIFACT_SHA, ("artifacts/evidence/e2e-memory.json",))
 
-    def verify(result: WorkResult) -> EvidenceManifest:
+    def verify(result: WorkResult, timeout_seconds: float) -> EvidenceManifest:
+        assert timeout_seconds > 0
         manifest = EvidenceManifest(result.input_revision)
         record = EvidenceRecord(
             criterion_id="criterion-memory",

@@ -9,20 +9,24 @@ Start this workflow only from the explicit `$gauntlet-guto` invocation. Read
 [Definition and approval](references/definition.md) completely before changing
 definition state or accepting an approval.
 
-## Contract
+## Three-cycle contract
 
-1. Preserve the original request verbatim and explore enough to define a complete
-   objective, acceptance criteria with proof contracts, boundaries, and budget.
-2. Persist the definition as a `DRAFT`. Product implementation is not allowed in
-   this stage; only local definition state may change.
-3. Present the exact current contract hash with the literal status `PLAN_READY`,
-   then end the turn.
-4. Accept approval only when the user names that exact hash. A stale or missing
-   hash leaves the run in `DRAFT`.
-5. After the exact hash is approved and status becomes `ACTIVE`, continue
+1. **MetaPrompt:** run `context-engineering` first. Refine the initial request with
+   `idea-refine`, then use `interview-me` or `clarification-plan` only for material
+   ambiguity. Persist Goal, Real Bar, Rules, Boundaries, accepted amendments,
+   source refs and the resulting MetaPrompt. No product implementation is allowed.
+2. **Plan:** a fresh planning identity executes the MetaPrompt. Resolve remaining
+   material ambiguity with `clarification-plan`, then use
+   `planning-and-task-breakdown`, then one independent final plan review.
+3. Present the exact current plan/contract hash with literal status `PLAN_READY`,
+   then end the turn. A stale or missing hash leaves the run in `DRAFT`.
+4. After the exact hash is approved and status becomes `ACTIVE`, continue
    autonomously inside the approved contract. Do not request approval between
    ordinary work or verification steps.
-6. Return to `PLAN_READY` only when objective, criteria, boundaries, or budget
+5. **Execution:** implement the smallest coherent package, run deterministic proof
+   first, and invoke a blind/bounded critic only on a material trigger. Findings
+   Blocking findings cause targeted repair/re-verification; others become backlog.
+6. Return to `PLAN_READY` only when Goal, Real Bar, criteria, boundaries, or budget
    must change materially. The replacement contract receives a new hash.
 
 ## Execution discipline
@@ -34,6 +38,9 @@ definition state or accepting an approval.
 - Preserve existing commits and unrelated working-tree changes.
 - Pause only for a material contract change, an unavailable required credential,
   or an irreversible action outside the approved boundaries.
+- `gauntlet-guto pause <run-id> --reason <text>` pauses for 24 hours by default;
+  expiry never resumes work without an explicit `resume`.
+- The repository-wiki profile is conditional, never a universal gate.
 - Never claim a missing runtime capability or unsupported result.
 
 After activation, read [Autonomous execution protocol](references/execution.md)

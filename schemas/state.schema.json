@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gutocarollo/gauntlet-guto/schemas/state.schema.json",
+  "title": "Gauntlet Guto durable run state",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "run_id",
+    "session_id",
+    "status",
+    "contract_hash",
+    "contract_version",
+    "created_at",
+    "updated_at",
+    "approved_hash",
+    "approved_version",
+    "approved_at"
+  ],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "status": {
+      "enum": ["DRAFT", "ACTIVE", "SATISFIED", "PARTIAL", "STOPPED"]
+    },
+    "contract_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "contract_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "created_at": {"type": "string", "minLength": 1},
+    "updated_at": {"type": "string", "minLength": 1},
+    "approved_hash": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "approved_version": {
+      "type": ["integer", "null"],
+      "minimum": 1
+    },
+    "approved_at": {
+      "type": ["string", "null"],
+      "minLength": 1
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"const": "DRAFT"}}},
+      "then": {
+        "properties": {
+          "approved_hash": {"const": null},
+          "approved_version": {"const": null},
+          "approved_at": {"const": null}
+        }
+      },
+      "else": {
+        "properties": {
+          "approved_hash": {"type": "string"},
+          "approved_version": {"type": "integer"},
+          "approved_at": {"type": "string"}
+        }
+      }
+    }
+  ]
+}

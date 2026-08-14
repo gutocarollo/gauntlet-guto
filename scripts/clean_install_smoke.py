@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Run the F-DST-001 J0/J1 smoke in a disposable local environment.
 
-This command performs no network access and never invokes or edits a global
-Codex installation.  It installs one supplied wheel into a fresh virtualenv,
-stages the plugin checkout under a temporary directory, and exercises the
-real hook and CLI entrypoints from those two installed surfaces.
+This command performs no network access and never edits the global Codex
+installation.  It installs one supplied wheel into a fresh virtualenv, installs
+the local marketplace/plugin into an isolated ``CODEX_HOME`` when the Codex CLI
+is available, and exercises the real hook and CLI entrypoints from those two
+installed surfaces.  A staging fallback keeps archive tests portable; release
+proof can require the real ``codex plugin`` path explicitly.
 """
 
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from email.parser import BytesParser
+from email.policy import compat32
 import json
 import os
 from pathlib import Path
@@ -18,8 +22,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from typing import Mapping, Sequence
-import venv
+import zipfile
+
+try:
+    from scripts.validate_package import validate_archive, validate_repository
+except ModuleNotFoundError:  # Direct ``python scripts/clean_install_smoke.py``.
+    from validate_package import validate_archive, validate_repository
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +39,32 @@ PLUGIN_PATHS = (
     Path("hooks"),
     Path("skills/gauntlet-guto"),
     Path("src/gauntlet_guto"),
+)
+PARENT_ENV_ALLOWLIST = frozenset(
+    {
+        "COMSPEC",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "WINDIR",
+    }
+)
+ENVIRONMENT_SENTINEL = "GAUNTLET_SMOKE_SENTINEL_TOKEN"
+SNAPSHOT_IGNORES = frozenset(
+    {
+        ".gauntlet",
+        ".git",
+        ".harness",
+        ".pytest_cache",
+        ".venv",
+        "__pycache__",
+        "artifacts",
+        "build",
+        "dist",
+    }
 )
 
 
@@ -48,6 +84,11 @@ class SmokeReport:
     test_id: str
     wheel: str
     installed_version: str
+    plugin_install_mode: str
+    trusted_same_release: bool
+    isolated_home_codex_tmp: bool
+    module_secret_sentinel_absent: bool
+    hook_secret_sentinel_absent: bool
     skill_relative_path: str
     explicit_only: bool
     ordinary_prompt_side_effects: int
@@ -62,6 +103,11 @@ class SmokeReport:
             "test_id": self.test_id,
             "wheel": self.wheel,
             "installed_version": self.installed_version,
+            "plugin_install_mode": self.plugin_install_mode,
+            "trusted_same_release": self.trusted_same_release,
+            "isolated_home_codex_tmp": self.isolated_home_codex_tmp,
+            "module_secret_sentinel_absent": self.module_secret_sentinel_absent,
+            "hook_secret_sentinel_absent": self.hook_secret_sentinel_absent,
             "skill_relative_path": self.skill_relative_path,
             "explicit_only": self.explicit_only,
             "ordinary_prompt_side_effects": self.ordinary_prompt_side_effects,
@@ -116,6 +162,144 @@ def _venv_python(environment: Path) -> Path:
     return environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
+def _sensitive_environment_name(name: str) -> bool:
+    upper = name.upper()
+    return bool(
+        upper.endswith(("_KEY", "_TOKEN", "_PROXY"))
+        or "CREDENTIAL" in upper
+        or upper in {"ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "PROXY"}
+    )
+
+
+def _isolated_child_environment(workspace: Path) -> dict[str, str]:
+    """Build a fail-closed child environment without credentials or proxies."""
+
+    home = workspace / "home"
+    codex_home = workspace / "codex-home"
+    temporary = workspace / "tmp"
+    for directory in (home, codex_home, temporary):
+        directory.mkdir()
+    environment = {
+        name: os.environ[name]
+        for name in PARENT_ENV_ALLOWLIST
+        if name in os.environ
+    }
+    environment.update(
+        {
+            "CODEX_HOME": str(codex_home),
+            "HOME": str(home),
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "PIP_NO_CACHE_DIR": "1",
+            "PIP_NO_INDEX": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONNOUSERSITE": "1",
+            "TEMP": str(temporary),
+            "TMP": str(temporary),
+            "TMPDIR": str(temporary),
+        }
+    )
+    _require(
+        not any(_sensitive_environment_name(name) for name in environment),
+        "isolated child environment contains a credential or proxy variable",
+    )
+    return environment
+
+
+def _child_environment_guard(environment: Mapping[str, str]) -> str:
+    expected = {
+        name: environment[name]
+        for name in ("CODEX_HOME", "HOME", "TMPDIR")
+    }
+    return (
+        f"expected = {expected!r}; "
+        "assert all(os.environ.get(k) == v for k, v in expected.items()); "
+        "assert not any(k.upper().endswith(('_KEY', '_TOKEN', '_PROXY')) "
+        "or 'CREDENTIAL' in k.upper() "
+        "or k.upper() in {'ALL_PROXY', 'HTTP_PROXY', 'HTTPS_PROXY', 'PROXY'} "
+        "for k in os.environ); "
+    )
+
+
+def _normalise_project_name(value: str) -> str:
+    return value.casefold().replace("_", "-").replace(".", "-")
+
+
+def _trusted_release_version(wheel: Path, plugin_source: Path) -> str:
+    """Validate both artifacts, then prove that their release identities match."""
+
+    issues = (
+        *validate_repository(plugin_source),
+        *validate_archive(wheel, plugin_source),
+    )
+    _require(
+        not issues,
+        "release preflight rejected the supplied artifacts: "
+        + "; ".join(issue.render() for issue in issues),
+    )
+    source = tomllib.loads(
+        (plugin_source / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    project = source.get("project")
+    _require(isinstance(project, dict), "plugin source has no project metadata")
+    source_name = project.get("name")
+    source_version = project.get("version")
+    _require(
+        isinstance(source_name, str) and isinstance(source_version, str),
+        "plugin source release identity is malformed",
+    )
+    with zipfile.ZipFile(wheel) as handle:
+        metadata = [
+            info
+            for info in handle.infolist()
+            if info.filename.endswith(".dist-info/METADATA")
+        ]
+        _require(len(metadata) == 1, "wheel must contain exactly one METADATA file")
+        wheel_metadata = BytesParser(policy=compat32).parsebytes(
+            handle.read(metadata[0])
+        )
+    wheel_name = wheel_metadata.get("Name")
+    wheel_version = wheel_metadata.get("Version")
+    same_release = bool(
+        isinstance(wheel_name, str)
+        and isinstance(wheel_version, str)
+        and _normalise_project_name(wheel_name)
+        == _normalise_project_name(source_name)
+        and wheel_version == source_version
+    )
+    _require(
+        same_release,
+        "wheel and plugin source are not the same release "
+        f"({wheel_name!r} {wheel_version!r} != {source_name!r} {source_version!r})",
+    )
+    source_root = plugin_source / "src" / "gauntlet_guto"
+    source_modules = {
+        (Path("gauntlet_guto") / path.relative_to(source_root)).as_posix(): path
+        for path in source_root.rglob("*.py")
+    }
+    with zipfile.ZipFile(wheel) as handle:
+        wheel_names = set(handle.namelist())
+        mismatches = sorted(
+            name
+            for name, source_path in source_modules.items()
+            if name not in wheel_names or handle.read(name) != source_path.read_bytes()
+        )
+    _require(
+        not mismatches,
+        f"wheel core does not match trusted same-release source: {mismatches}",
+    )
+    return source_version
+
+
+def _stage_release_source(source: Path, destination: Path) -> Path:
+    """Snapshot the source before validation so execution cannot race the checkout."""
+
+    def ignored(_directory: str, names: list[str]) -> set[str]:
+        return set(names) & SNAPSHOT_IGNORES
+
+    shutil.copytree(source, destination, ignore=ignored)
+    return destination
+
+
 def _stage_plugin(source: Path, destination: Path) -> Path:
     destination.mkdir(parents=True)
     for relative in PLUGIN_PATHS:
@@ -130,10 +314,62 @@ def _stage_plugin(source: Path, destination: Path) -> Path:
     return destination
 
 
-def _plugin_contract(plugin: Path) -> tuple[Path, bool]:
+def _install_plugin(
+    source: Path,
+    workspace: Path,
+    *,
+    environment: Mapping[str, str],
+    require_codex_plugin: bool,
+) -> tuple[Path, str]:
+    """Install through the real Codex CLI, or use an explicit portable fallback."""
+
+    codex = shutil.which("codex")
+    if codex is None:
+        if require_codex_plugin:
+            raise SmokeFailure("Codex CLI is required for real plugin-install proof")
+        return _stage_plugin(source, workspace / "plugin-checkout"), "staged-fallback"
+
+    codex_home = Path(environment["CODEX_HOME"]).resolve()
+    marketplace = _json_output(
+        _run(
+            (codex, "plugin", "marketplace", "add", source, "--json"),
+            cwd=workspace,
+            env=environment,
+        ),
+        operation="codex plugin marketplace add",
+    )
+    _require(
+        marketplace.get("marketplaceName") == "gauntlet-guto",
+        "Codex registered the wrong marketplace identity",
+    )
+    installed = _json_output(
+        _run(
+            (codex, "plugin", "add", "gauntlet-guto@gauntlet-guto", "--json"),
+            cwd=workspace,
+            env=environment,
+        ),
+        operation="codex plugin add",
+    )
+    installed_path = installed.get("installedPath")
+    _require(isinstance(installed_path, str), "Codex did not return installedPath")
+    plugin = Path(installed_path).resolve()
+    try:
+        plugin.relative_to(codex_home.resolve())
+    except ValueError as exc:
+        raise SmokeFailure("Codex installed plugin outside isolated CODEX_HOME") from exc
+    _require(plugin.is_dir(), "Codex installedPath is not a directory")
+    return plugin, "codex-plugin"
+
+
+def _plugin_contract(plugin: Path, expected_version: str) -> tuple[Path, bool]:
     manifest_path = plugin / ".codex-plugin" / "plugin.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     _require(isinstance(manifest, dict), "plugin manifest must be a JSON object")
+    _require(
+        manifest.get("name") == "gauntlet-guto"
+        and manifest.get("version") == expected_version,
+        "installed plugin is not the trusted same-release artifact",
+    )
     skills_root = manifest.get("skills")
     _require(skills_root == "./skills/", "plugin manifest must discover ./skills/")
     skill = plugin / "skills" / "gauntlet-guto" / "SKILL.md"
@@ -183,6 +419,7 @@ def run_clean_install_smoke(
     wheel: str | Path,
     *,
     plugin_source: str | Path = ROOT,
+    require_codex_plugin: bool = False,
 ) -> SmokeReport:
     """Install and prove J0/J1 entirely beneath one temporary directory."""
 
@@ -193,26 +430,36 @@ def run_clean_install_smoke(
 
     with tempfile.TemporaryDirectory(prefix="gauntlet-guto-clean-install-") as raw:
         workspace = Path(raw).resolve()
+        trusted_source = _stage_release_source(
+            plugin_source_path, workspace / "trusted-release-source"
+        )
+        trusted_wheel = workspace / wheel_path.name
+        shutil.copy2(wheel_path, trusted_wheel)
+        trusted_version = _trusted_release_version(trusted_wheel, trusted_source)
         environment = workspace / "venv"
-        plugin = _stage_plugin(plugin_source_path, workspace / "plugin-checkout")
+        child_env = _isolated_child_environment(workspace)
+        plugin, plugin_install_mode = _install_plugin(
+            trusted_source,
+            workspace,
+            environment=child_env,
+            require_codex_plugin=require_codex_plugin,
+        )
         target = workspace / "target-repository"
         target.mkdir()
-        skill, explicit_only = _plugin_contract(plugin)
+        skill, explicit_only = _plugin_contract(plugin, trusted_version)
 
-        venv.EnvBuilder(with_pip=True, clear=True).create(environment)
+        created = _run(
+            (sys.executable, "-m", "venv", environment),
+            cwd=workspace,
+            env=child_env,
+        )
+        _require(
+            created.returncode == 0,
+            f"isolated virtualenv creation failed: {created.stderr.strip()}",
+        )
         python = _venv_python(environment)
         _require(python.is_file(), "virtualenv Python was not created")
 
-        child_env = dict(os.environ)
-        child_env.pop("PYTHONPATH", None)
-        child_env.pop("PYTHONHOME", None)
-        child_env.update(
-            {
-                "PIP_DISABLE_PIP_VERSION_CHECK": "1",
-                "PIP_NO_CACHE_DIR": "1",
-                "PIP_NO_INDEX": "1",
-            }
-        )
         installed = _run(
             (
                 python,
@@ -222,7 +469,7 @@ def run_clean_install_smoke(
                 "--no-index",
                 "--no-deps",
                 "--no-cache-dir",
-                wheel_path,
+                trusted_wheel,
             ),
             cwd=target,
             env=child_env,
@@ -232,12 +479,16 @@ def run_clean_install_smoke(
             f"offline wheel install failed: {installed.stderr.strip()}",
         )
 
+        installation_probe = (
+            "import importlib.metadata as m, os, gauntlet_guto as g; "
+            + _child_environment_guard(child_env)
+            + "print(m.version('gauntlet-guto')); print(g.__file__)"
+        )
         installation = _run(
             (
                 python,
                 "-c",
-                "import importlib.metadata as m, gauntlet_guto as g; "
-                "print(m.version('gauntlet-guto')); print(g.__file__)",
+                installation_probe,
             ),
             cwd=target,
             env=child_env,
@@ -247,12 +498,23 @@ def run_clean_install_smoke(
         _require(len(installed_lines) == 2, "installed package probe was malformed")
         installed_version, installed_module = installed_lines
         _require(
+            installed_version == trusted_version,
+            "installed module version differs from the trusted release",
+        )
+        _require(
             environment in Path(installed_module).resolve().parents,
             "package import did not resolve from the clean virtualenv",
         )
 
         hook_env = {**child_env, "PLUGIN_ROOT": str(plugin)}
         hook = plugin / "hooks" / "request_capture.py"
+        hook_runner = (
+            "import os, runpy, sys; "
+            + _child_environment_guard(child_env)
+            + "entry = sys.argv[1]; sys.argv = [entry]; "
+            "sys.path.insert(0, os.path.dirname(entry)); "
+            "runpy.run_path(entry, run_name='__main__')"
+        )
         session_id = "clean-session"
         ordinary_event = {
             "session_id": session_id,
@@ -261,19 +523,22 @@ def run_clean_install_smoke(
             "prompt": "Fix the small unit test.",
         }
         ordinary = _run(
-            (python, hook),
+            (python, "-c", hook_runner, hook),
             cwd=target,
             env=hook_env,
             stdin=json.dumps(ordinary_event),
         )
-        _require(ordinary.returncode == 0, "ordinary prompt hook failed")
+        _require(
+            ordinary.returncode == 0,
+            f"ordinary prompt hook failed: {ordinary.stderr.strip()}",
+        )
         _require(not ordinary.stdout and not ordinary.stderr, "ordinary prompt hook was not inert")
         ordinary_side_effects = int((target / ".gauntlet").exists())
         _require(ordinary_side_effects == 0, "ordinary prompt created Gauntlet state")
 
         explicit_prompt = "$gauntlet-guto define the clean-install smoke"
         explicit = _run(
-            (python, hook),
+            (python, "-c", hook_runner, hook),
             cwd=target,
             env=hook_env,
             stdin=json.dumps({**ordinary_event, "prompt": explicit_prompt}),
@@ -373,6 +638,11 @@ def run_clean_install_smoke(
             test_id="F-DST-001",
             wheel=wheel_path.name,
             installed_version=installed_version,
+            plugin_install_mode=plugin_install_mode,
+            trusted_same_release=True,
+            isolated_home_codex_tmp=True,
+            module_secret_sentinel_absent=True,
+            hook_secret_sentinel_absent=True,
             skill_relative_path=skill.relative_to(plugin).as_posix(),
             explicit_only=explicit_only,
             ordinary_prompt_side_effects=ordinary_side_effects,
@@ -393,13 +663,22 @@ def _parser() -> argparse.ArgumentParser:
         default=ROOT,
         help="plugin checkout to stage (defaults to this repository)",
     )
+    parser.add_argument(
+        "--require-codex-plugin",
+        action="store_true",
+        help="fail unless marketplace add + plugin add succeed in isolated CODEX_HOME",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        report = run_clean_install_smoke(args.wheel, plugin_source=args.plugin_root)
+        report = run_clean_install_smoke(
+            args.wheel,
+            plugin_source=args.plugin_root,
+            require_codex_plugin=args.require_codex_plugin,
+        )
     except (OSError, SmokeFailure, subprocess.SubprocessError, ValueError) as exc:
         print(f"F-DST-001: FAIL: {exc}", file=sys.stderr)
         return 1

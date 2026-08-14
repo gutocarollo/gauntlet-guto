@@ -17,16 +17,23 @@ def load_runtime() -> None:
 
 
 def run(handler: Callable[[Mapping[str, Any]], object]) -> int:
+    value: Mapping[str, Any] | None = None
     try:
-        value = json.load(sys.stdin)
-        if not isinstance(value, dict):
+        loaded = json.load(sys.stdin)
+        if not isinstance(loaded, dict):
             return 0
+        value = loaded
         output = handler(value)
         if isinstance(output, dict):
             sys.stdout.write(json.dumps(output, ensure_ascii=False, separators=(",", ":")))
             sys.stdout.write("\n")
         return 0
-    except Exception:
+    except Exception as exc:
+        failure_handler = getattr(handler, "__hook_failure_handler__", None)
+        if value is not None and callable(failure_handler):
+            try:
+                failure_handler(value, exc)
+            except Exception:
+                pass
         # Optional lifecycle support must never block an ordinary Codex turn.
         return 0
-

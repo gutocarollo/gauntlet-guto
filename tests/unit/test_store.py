@@ -14,7 +14,7 @@ from gauntlet_guto.events import (
     EventCollisionError,
     EventGapError,
 )
-from gauntlet_guto.store import RunStore
+from gauntlet_guto.store import RunStore, UnsafeManagedPathError
 
 
 FIXED_TIME = datetime(2026, 8, 13, 18, 0, tzinfo=timezone.utc)
@@ -66,8 +66,18 @@ def test_f_def_001_two_drafts_create_independent_run_directories_and_states(
     assert second.status is RunStatus.DRAFT
     assert first.run_id != second.run_id
 
-    store.save_state(replace(first, status=RunStatus.ACTIVE))
-    store.save_state(replace(second, status=RunStatus.ACTIVE))
+    first_contract = store.load_contract("run-one")
+    second_contract = store.load_contract("run-two")
+    store.approve_contract(
+        "run-one",
+        contract_hash=first_contract.contract_hash,
+        contract_version=first_contract.version,
+    )
+    store.approve_contract(
+        "run-two",
+        contract_hash=second_contract.contract_hash,
+        contract_version=second_contract.version,
+    )
 
     assert store.load_state("run-one").status is RunStatus.ACTIVE
     assert store.load_state("run-two").status is RunStatus.ACTIVE
@@ -78,10 +88,16 @@ def test_q_def_002_state_replacement_is_atomic_when_replace_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = RunStore(tmp_path, clock=lambda: FIXED_TIME)
-    original = store.create_draft(_contract("run-one", "session-one"))
+    contract = _contract("run-one", "session-one")
+    store.create_draft(contract)
+    original = store.approve_contract(
+        "run-one",
+        contract_hash=contract.contract_hash,
+        contract_version=contract.version,
+    )
     state_path = tmp_path / "run-one" / "state.json"
     before = state_path.read_bytes()
-    active = replace(original, status=RunStatus.ACTIVE)
+    partial = replace(original, status=RunStatus.PARTIAL)
 
     def fail_replace(source: Path | str, destination: Path | str) -> None:
         raise OSError("simulated replace failure")
@@ -89,7 +105,7 @@ def test_q_def_002_state_replacement_is_atomic_when_replace_fails(
     monkeypatch.setattr("gauntlet_guto.store.os.replace", fail_replace)
 
     with pytest.raises(OSError, match="simulated replace failure"):
-        store.save_state(active)
+        store.save_state(partial)
 
     assert state_path.read_bytes() == before
     assert not tuple((tmp_path / "run-one").glob(".state.json.*.tmp"))
@@ -138,3 +154,67 @@ def test_r_def_001_invalid_identity_gap_and_collision_do_not_change_run_files(
         assert _snapshot(tmp_path / "run-one") == before
 
     assert [event.seq for event in store.read_events("run-one")] == [1]
+
+
+def test_r_def_002_symlinked_run_directory_is_rejected_without_external_mutation(
+    tmp_path: Path,
+) -> None:
+    external_root = tmp_path / "external-runs"
+    external_store = RunStore(external_root, clock=lambda: FIXED_TIME)
+    external_state = external_store.create_draft(_contract("run-one", "session-one"))
+    external_run = external_root / "run-one"
+    before = _snapshot(external_run)
+
+    managed_root = tmp_path / "repo" / ".gauntlet" / "runs"
+    managed_root.mkdir(parents=True)
+    (managed_root / "run-one").symlink_to(external_run, target_is_directory=True)
+    store = RunStore(managed_root, clock=lambda: FIXED_TIME)
+
+    with pytest.raises(UnsafeManagedPathError, match="symlink"):
+        store.load_state("run-one")
+    with pytest.raises(UnsafeManagedPathError, match="symlink"):
+        store.save_state(replace(external_state, status=RunStatus.ACTIVE))
+    with pytest.raises(UnsafeManagedPathError, match="symlink"):
+        store.append_event(
+            Event(
+                "run-one",
+                "session-one",
+                1,
+                "must.not.escape",
+                "2026-08-13T18:00:01Z",
+            )
+        )
+
+    assert _snapshot(external_run) == before
+
+
+def test_r_def_003_symlinked_managed_ancestor_is_rejected_before_creation(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    external = tmp_path / "external"
+    external.mkdir()
+    (repo / ".gauntlet").symlink_to(external, target_is_directory=True)
+    store = RunStore(repo / ".gauntlet" / "runs", clock=lambda: FIXED_TIME)
+
+    with pytest.raises(UnsafeManagedPathError, match="symlink"):
+        store.create_draft(_contract("run-one", "session-one"))
+
+    assert tuple(external.iterdir()) == ()
+
+
+def test_r_def_004_symlinked_store_root_is_rejected_before_creation(
+    tmp_path: Path,
+) -> None:
+    repo_gauntlet = tmp_path / "repo" / ".gauntlet"
+    repo_gauntlet.mkdir(parents=True)
+    external = tmp_path / "external-root"
+    external.mkdir()
+    (repo_gauntlet / "runs").symlink_to(external, target_is_directory=True)
+    store = RunStore(repo_gauntlet / "runs", clock=lambda: FIXED_TIME)
+
+    with pytest.raises(UnsafeManagedPathError, match="symlink"):
+        store.create_draft(_contract("run-one", "session-one"))
+
+    assert tuple(external.iterdir()) == ()

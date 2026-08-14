@@ -132,10 +132,20 @@ $gauntlet-guto implemente a mudança X, preserve Y e prove Z com o comando W.
 
 Qualquer prompt que não começa com `$gauntlet-guto` permanece no fluxo normal.
 Não há convite heurístico, autoativação por complexidade nem `ACTIVE` global.
+O Codex ainda inicia o command hook local de `UserPromptSubmit` para poder
+inspecionar o texto: esse evento não suporta `matcher` por conteúdo. Para prompt
+comum o processo retorna vazio, sem estado, contexto, rede, modelo, subagent ou
+critic. Remover esse processo também removeria a captura verbatim determinística
+da primeira invocação explícita. Veja a
+[tabela oficial de matchers](https://learn.chatgpt.com/docs/hooks#matcher-patterns).
 
-Na primeira invocação, o hook captura o prompt verbatim em um inbox de definição
-vinculado ao repositório e à sessão, mas não cria uma run sozinho. O root explora
-o contexto e produz uma definição JSON com esta forma exata:
+Na primeira invocação, o hook abre uma janela explícita e captura o prompt
+verbatim em um inbox de definição vinculado ao repositório e à sessão, mas não
+cria uma run sozinho. Emendas feitas antes de `start` entram nesse mesmo inbox;
+`start` verifica o receipt hashado, copia o prefixo íntegro e fecha a janela.
+Uma falha de captura não interrompe o prompt, mas impede que esse fluxo hookado
+seja apresentado depois como anchor observado. O root explora o contexto e
+produz uma definição JSON com esta forma exata:
 
 ```json
 {
@@ -176,8 +186,14 @@ python3 -m gauntlet_guto --store .gauntlet/runs start \
 
 O resultado fica `DRAFT`. Uma run local contém, conforme a etapa, artefatos
 como `contract.json`, `state.json`, `events.jsonl`, `capsule.json`, request
-ledger e referências de evidência. `.gauntlet/` é estado local e está ignorado
-pelo Git por padrão.
+ledger e referências de evidência. `.gauntlet/` é estado local. O checkout deste
+projeto o ignora, mas a instalação do plugin não altera o `.gitignore` do repo
+consumidor. Antes da primeira captura ou `start`, um preflight read-only usa
+`git check-ignore` e recusa persistência quando o checkout não ignora
+`.gauntlet/` ou já tem paths desse namespace rastreados. O preflight nunca edita
+`.gitignore` nem `.git/info/exclude`: adicione `.gauntlet/` a um deles e repita.
+Diretórios fora de qualquer worktree Git continuam permitidos, pois não existe
+índice capaz de rastrear seu estado local.
 
 ### 4.3 Aprovar uma vez pelo hash exato
 
@@ -220,11 +236,20 @@ no backlog como B15.
 
 Depois de `ACTIVE`, o root continua sem pedir autorização para cada comando,
 build, teste ou verificação que já esteja dentro das boundaries. O orçamento
-hard é de 7.200 segundos por run.
+de admissão é de 7.200 segundos por run. O policy loop calcula e entrega ao worker e ao
+verifier somente o tempo restante; o executor de cada comando deve aplicar esse
+timeout. O budget é conferido novamente antes da verificação e evidência que
+retorna depois do deadline não é aceita como checkpoint. Como a biblioteca não
+pode matar um callback arbitrário, o root/runner é responsável por transformar
+esse allowance em timeout real do comando.
 
 ### 5.1 Fast e solo
 
-- **Fast lane:** sem invocação explícita, zero state e zero hook output.
+- **Fast lane:** sem invocação explícita, zero state, zero ativação, zero hook
+  output e zero chamada de rede/modelo/subagent/critic. Existe um command hook
+  local síncrono por prompt porque `UserPromptSubmit` não aceita matcher; a
+  amostra local desta auditoria mediu aproximadamente 46 ms de mediana em 30
+  execuções, sem transformar esse número em SLA ou gate de CI.
 - **Solo:** um pacote pequeno ou acoplado fica no root. `available_slots` nunca
   é justificativa suficiente para spawn.
 - **Probe first:** quando um check determinístico barato pode fechar o gap, ele
@@ -283,7 +308,9 @@ Input idêntico pendente ou já avaliado não inicia outra rodada.
 
 O verifier ladder começa por comando, lint, typecheck, query ou artefato e sobe
 para browser/runtime evidence apenas quando aplicável. Toda evidência registra
-a revisão do input; evidência stale ou de outra revisão não fecha critério.
+a revisão do input e é isolada por `run_id + contract_hash`; evidência stale, de
+outra run, de uma versão contratual anterior ou de outra revisão não fecha
+critério.
 
 Um candidato só substitui o best-known se os hard gates aplicáveis continuarem
 verdes. Progresso exige mudança material em pacote, critério, evidência,
@@ -300,16 +327,20 @@ python3 -m gauntlet_guto --store .gauntlet/runs status
 python3 -m gauntlet_guto --store .gauntlet/runs list
 ```
 
-`status <run-id>` mostra run, sessão original, status, versão/hash, budget,
-aprovação e timestamp. `status` sem ID e `list` retornam todas as runs. Esses
-comandos não mudam estado.
+`status <run-id>` mostra run, sessão original, status, versão/hash, budget e o
+receipt durável `approved_hash`/`approved_version`/`approved_at`. Somente
+`approve` pode criar esse receipt; `PARTIAL`, `STOPPED` e `SATISFIED` o preservam,
+enquanto uma emenda material volta a `DRAFT` e o limpa. `status` sem ID e `list`
+retornam todas as runs. Esses comandos não mudam estado.
 
 Para diagnóstico completo, use também os artefatos da própria run. O status
 resumido não substitui capsule, events, evidence e backlog.
 
-### 6.2 Sem comando `pause`
+### 6.2 Pausa explícita de 24 horas
 
-O MVP não expõe `gauntlet-guto pause`. “Pausa” é uma saída normal do lifecycle,
+O comando `gauntlet-guto pause <run-id> --reason <texto>` usa 24 horas por padrão.
+O vencimento não retoma a run: `gauntlet-guto resume <run-id>` é sempre explícito.
+“Pausa” também continua sendo uma saída normal do lifecycle,
 não um serviço em background:
 
 - `PARTIAL`: alguma evidência passou, mas há gaps;
@@ -463,10 +494,11 @@ commitada.
 | Outbox permanece `pending` | retain não foi entregue | corrija MCP e rode `flush()` novamente |
 | Subagent antigo não pode ser retomado | capability cross-session ausente | abra thread nova com capsule curta |
 
-Os hooks são fail-open por design: um erro interno não bloqueia uma conversa
-comum. Isso também significa que um hook quebrado pode remover a conveniência de
-captura/recovery sem derrubar a tarefa; use `status` e os artefatos locais para
-diagnosticar.
+Os hooks são fail-open para a conversa: um erro interno não bloqueia um prompt
+comum. Para uma definição explicitamente hookada, porém, o receipt local fica
+`failed` e `start` falha fechado; isso impede aprovar como verbatim um anchor que
+o hook não observou. Uma run `PARTIAL` ou `STOPPED` não continua capturando até
+uma nova invocação literal `$gauntlet-guto resume <run-id>`.
 
 ## 9. Benchmark e piloto
 
@@ -514,7 +546,7 @@ do plugin ainda precisa ser verificada na superfície Codex.
 - Não existe adapter Claude Code funcional; Codex não chama a subscription
   Claude e o projeto não compra API para simular isso.
 - Não existe telemetria causal de billing/quota da subscription.
-- Não existe comando `pause`, dashboard ou background runner.
+- Não existe dashboard ou background runner; `pause`/`resume` são estado local.
 - Não existe Council obrigatório, reviewer count, second judge ou graph engine.
 - Não existe garantia de reattach cross-session de subagent.
 - Não existe política pronta de redaction/exclusão de memória.

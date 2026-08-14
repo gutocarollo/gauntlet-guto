@@ -143,16 +143,18 @@ def test_f_e2e_002_approved_definition_runs_solo_with_real_artifact(
     work_calls = 0
     verify_calls = 0
 
-    def work(_: WorkPackage) -> WorkResult:
+    def work(_: WorkPackage, timeout_seconds: float) -> WorkResult:
         nonlocal work_calls
+        assert timeout_seconds > 0
         work_calls += 1
         artifact.parent.mkdir(parents=True, exist_ok=True)
         artifact.write_text("gauntlet solo proof\n", encoding="utf-8")
         revision = hashlib.sha256(artifact.read_bytes()).hexdigest()
         return WorkResult(revision, (str(artifact.relative_to(repo)),))
 
-    def verify(result: WorkResult) -> EvidenceManifest:
+    def verify(result: WorkResult, timeout_seconds: float) -> EvidenceManifest:
         nonlocal verify_calls
+        assert timeout_seconds > 0
         verify_calls += 1
         observed = artifact.read_text(encoding="utf-8")
         manifest = EvidenceManifest(result.input_revision)

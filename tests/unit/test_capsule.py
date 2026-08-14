@@ -8,7 +8,7 @@ import pytest
 from gauntlet_guto.binding import RunBinding
 from gauntlet_guto.capsule import ContextCapsule, MAX_CAPSULE_CHARS, compact, hydrate
 from gauntlet_guto.contracts import Boundaries, Criterion, ProofContract, RunContract
-from gauntlet_guto.request_ledger import RequestLedger
+from gauntlet_guto.request_ledger import RequestLedger, UnsafeLedgerPathError
 from gauntlet_guto.store import RunStore
 
 
@@ -96,6 +96,31 @@ def test_request_ledger_keeps_first_anchor_and_appends_amendments(tmp_path: Path
         "ORIGINAL request\nverbatim",
         "later amendment",
     ]
+
+
+def test_request_ledger_rejects_symlinked_scope_without_external_mutation(
+    tmp_path: Path,
+) -> None:
+    binding, _, _ = _run(tmp_path)
+    root = tmp_path / "requests"
+    root.mkdir()
+    external = tmp_path / "external-ledger"
+    external.mkdir()
+    sentinel = external / "sentinel.txt"
+    sentinel.write_text("unchanged")
+    (root / binding.key).symlink_to(external, target_is_directory=True)
+    ledger = RequestLedger(root)
+
+    with pytest.raises(UnsafeLedgerPathError, match="symlink"):
+        ledger.capture(binding, "must stay inside the ledger root")
+    with pytest.raises(UnsafeLedgerPathError, match="symlink"):
+        ledger.anchor(binding)
+    with pytest.raises(UnsafeLedgerPathError, match="symlink"):
+        ledger.records(binding)
+
+    assert {path.name: path.read_bytes() for path in external.iterdir()} == {
+        "sentinel.txt": b"unchanged"
+    }
 
 
 def test_capsule_rejects_large_inline_payload(tmp_path: Path) -> None:

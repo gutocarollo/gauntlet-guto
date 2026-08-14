@@ -109,6 +109,7 @@ def _json_bytes(value: object) -> bytes:
 
 def _quality_basis(criteria: tuple[str, ...]) -> dict[str, object]:
     return {
+        "kind": "constructed_structural_fixture_invariant",
         "criteria": {criterion_id: "PASS" for criterion_id in sorted(criteria)},
         "criteria_denominator": len(criteria),
         "criteria_passed": len(criteria),
@@ -447,6 +448,7 @@ def build_smoke_report() -> dict[str, object]:
                     control, treatment
                 ),
                 "quality_comparison": {
+                    "basis": "constructed_structural_fixture_invariant",
                     "control_signature": control_signature,
                     "treatment_signature": treatment_signature,
                     "equal": control_signature == treatment_signature,
@@ -455,8 +457,10 @@ def build_smoke_report() -> dict[str, object]:
                 },
                 "superiority_claim_allowed": False,
                 "inference": (
-                    "INFERENCE_ONLY: one deterministic proxy observation cannot "
-                    "establish subscription cost, model quality, or wall-time superiority."
+                    "INFERENCE_ONLY: signatures compare constructed structural fixture "
+                    "invariants, not verifier- or model-measured quality; one deterministic "
+                    "proxy observation cannot establish subscription cost, model quality, "
+                    "or wall-time superiority."
                 ),
             }
         )
@@ -492,7 +496,7 @@ def build_smoke_report() -> dict[str, object]:
             "max_width": "maximum package width selected by the core scheduling policy",
             "max_depth": "maximum registry/dispatch depth represented by the scenario",
             "context_bytes": "UTF-8 bytes of bounded inputs or returned hints counted by the scenario",
-            "criteria_delta": "criteria moved from pending to deterministic PASS",
+            "criteria_delta": "fixture-declared criterion observations moved from pending to PASS",
             "stop_reason": "terminal reason after applying the deterministic fixture evidence",
             "billing_tokens": "provider billing tokens; null because the subscription does not expose them here",
         },
@@ -502,6 +506,7 @@ def build_smoke_report() -> dict[str, object]:
         "runs": runs,
         "paired_ablations": pairs,
         "quality_gate": {
+            "basis": "constructed_structural_fixture_invariant",
             "requires_equal_or_better_quality": True,
             "requires_repeated_product_measurement": True,
             "passed_for_superiority_claim": False,

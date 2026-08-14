@@ -4,7 +4,7 @@ Gauntlet-Guto é um workflow Codex-first para executar um plano aprovado até a
 evidência, sem transformar toda tarefa em Council ou em uma sequência fixa de
 revisores. A ativação é explícita, a aprovação humana fica vinculada ao hash
 exato do contrato e, depois dela, o root do Codex conduz o trabalho dentro de
-uma janela máxima de 7.200 segundos.
+um budget de admissão de 7.200 segundos.
 
 > **Estado:** MVP alpha. A skill, os hooks vinculados à run, o estado durável,
 > o scheduler, as políticas de evidência, specialists/critic e a porta opcional
@@ -16,19 +16,28 @@ uma janela máxima de 7.200 segundos.
 ## O contrato em uma frase
 
 ```text
-$gauntlet-guto -> definir objetivo/métrica/fronteira -> aprovar hash uma vez
-               -> root executar/provar/adaptar -> finalizar ou preservar partial
+$gauntlet-guto -> MetaPrompt -> plano + uma revisão independente -> aprovar hash
+               -> executar/provar/criticar por trigger -> reparar ou backlog
 ```
 
-Uma pergunta comum não carrega o workflow nem cria `.gauntlet/`. Depois da
+Uma pergunta comum não ativa o workflow nem cria `.gauntlet/`. Depois da
 aprovação, não existem gates humanos entre build, verify e review comuns. Uma
 nova aprovação só é necessária quando objetivo, critérios, fronteiras ou budget
 mudam materialmente, ou quando uma ação irreversível fica fora do contrato.
 
+O policy loop não consegue interromper magicamente um callback arbitrário: ele
+entrega apenas o tempo restante a cada executor, revalida o deadline antes da
+próxima ação e rejeita evidência tardia. O root/runner que executa o comando é
+responsável por aplicar esse valor como timeout real.
+
 ## O que muda em relação a um harness fixo
 
-- **Fast lane:** prompt sem `$gauntlet-guto` permanece inteiramente fora do
-  runtime.
+- **Fast lane:** prompt sem `$gauntlet-guto` executa um único command hook local
+  no-op, mas não cria estado, não ativa run, não emite contexto e não chama
+  rede, modelo, subagent ou critic.
+- **Estado local protegido:** em checkout Git, a primeira captura/`start` só
+  persiste depois de provar que `.gauntlet/` está ignorado e não rastreado; o
+  preflight não edita a política Git do consumidor.
 - **Solo primeiro:** um pacote pequeno pode executar no root com zero subagents
   e zero critics.
 - **Fan-out provado:** slots livres não bastam; o scheduler só paraleliza
@@ -73,10 +82,13 @@ No repositório onde o trabalho deve acontecer, invoque a skill nominalmente:
 $gauntlet-guto implemente <resultado desejado> e prove <critérios observáveis>
 ```
 
-O fluxo da definição preserva o pedido verbatim, explora o contexto, cria os
-proof contracts e apresenta `PLAN_READY` com o `contract_hash`. Aprove citando o
-hash exato. Um hash antigo ou omitido não ativa a run. Após a aprovação, o root
-vincula a sessão e continua autonomamente dentro do contrato.
+O fluxo preserva o pedido verbatim e produz três ciclos. Primeiro,
+`context-engineering` → `idea-refine` → entrevista/clarificação material geram o
+MetaPrompt com Goal e Real Bar. Depois, uma identidade fresca gera o plano,
+aplica `planning-and-task-breakdown` e recebe exatamente uma revisão final
+independente. Só então o sistema apresenta `PLAN_READY` com o hash exato. Após
+a aprovação, o root executa autonomamente; apenas achados bloqueantes retornam
+para reparo, enquanto os demais entram no backlog explícito.
 
 Inspeção local é read-only:
 
@@ -91,11 +103,16 @@ Em uma nova sessão, a retomada precisa ser literal e explícita:
 $gauntlet-guto resume <run-id>
 ```
 
-Não existe um comando `pause` no MVP. Quando deadline, falta de progresso,
-credencial ou decisão material interrompem o trabalho, o root preserva o melhor
-estado conhecido e encerra como `PARTIAL` ou `STOPPED`, com capsule/artefatos
-para retomada. Budget esgotado não é ampliado silenciosamente: a continuação
-exige uma nova run.
+Uma pausa explícita usa 24 horas por padrão e nunca retoma por expiração:
+
+```bash
+gauntlet-guto pause <run-id> --reason "intervalo do dono"
+gauntlet-guto resume <run-id>
+```
+
+Deadline, falta de progresso, credencial ou decisão material preservam o melhor
+estado conhecido e encerram como `PARTIAL` ou `STOPPED`, com capsule/artefatos
+para retomada. Budget esgotado não é ampliado silenciosamente.
 
 O [guia de uso](docs/user-guide.md) contém instalação detalhada, formato da
 definição, operação, recovery, Hindsight, falhas esperadas e limitações.
@@ -123,12 +140,23 @@ são usados apenas para build/teste. Consulte [licenças de terceiros](THIRD_PAR
 
 | Jornada | Comportamento observável |
 |---|---|
-| J0 — fast lane | prompt comum não cria nem ativa runtime |
+| J0 — fast lane | prompt comum não cria estado nem ativa run; o hook local retorna sem output/model/network/spawn |
 | J1 — definition | invocação explícita cria draft; somente o hash atual ativa |
 | J2 — solo | root executa e verifica diretamente, sem spawn/critic obrigatório |
 | J3 — adaptive | fan-out somente com independência; threads compatíveis podem ser reutilizadas; critic é condicional |
 | J4 — recovery | precompact salva capsule; reinject exige binding exato; nova sessão usa `resume <run-id>` |
 | J5 — memory degraded | Hindsight ausente, lento ou falho não altera o resultado do core |
+
+O perfil de conhecimento adiciona a skill `repo-wiki-curator` quando o usuário
+pede curadoria ou o repositório já possui sinais de wiki/indexação. Ele preserva
+o melhor do Orion sem transformar wiki lint em gate universal de toda execução.
+
+O processo local de `UserPromptSubmit` é inevitável enquanto a captura verbatim
+for preservada: o Codex atual ignora `matcher` nesse evento. Em uma amostra local
+desta auditoria, 30 execuções ficaram em aproximadamente 46 ms de mediana; isso
+é diagnóstico daquele checkout/máquina, não SLA nem threshold de CI. Consulte a
+[documentação oficial de hooks](https://learn.chatgpt.com/docs/hooks#matcher-patterns)
+e B28 no [backlog](docs/backlog.md).
 
 ## Evidência e benchmark
 
@@ -140,18 +168,23 @@ python3 -m build
 ```
 
 O benchmark smoke mede apenas proxies observáveis do core determinístico:
-wall-time local, chamadas da policy, agent turns simulados pelo cenário,
+wall-time local, chamadas da policy, agent turns — sempre zero nesta suite —,
 spawns/resumes registrados, largura/profundidade, bytes de contexto, delta de
-critérios e stop reason. Ele faz zero model calls e zero network calls e grava
-`billing_tokens: null`. Portanto, não prova economia de tokens, quota, dinheiro
-ou superioridade do produto. Essas conclusões dependem do piloto real descrito
-no [backlog](docs/backlog.md).
+critérios e stop reason. As assinaturas chamadas `quality_*` são invariantes de
+uma fixture estrutural construída; nenhum verifier ou modelo mede qualidade
+nesse benchmark. Ele faz zero model calls e zero network calls e grava
+`billing_tokens: null`. Portanto, não prova economia de tokens, quota, dinheiro,
+qualidade ou superioridade do produto. Essas conclusões dependem do piloto real
+descrito no [backlog](docs/backlog.md).
 
 ## Documentação auditável
 
 - [Guia de uso](docs/user-guide.md): instalação, operação, recovery e falhas.
 - [Causa raiz do Orion's Belt](docs/audit/orions-belt-root-cause.md): medições,
   limites causais e decisão nominal dos mecanismos auditados.
+- [Matriz Orion × Gauntlet × Guto](docs/audit/orions-gauntlet-migration-matrix.md):
+  inventário de hooks, gates, harness, Council, skills, Hindsight e cada decisão
+  de migração, adaptação, rejeição ou backlog.
 - [Contrato do runtime](docs/architecture/runtime.md): autoridades, lifecycle,
   scheduler adaptativo e ledger D1–D24.
 - [Backlog explícito](docs/backlog.md): Claude por subscription, telemetria de

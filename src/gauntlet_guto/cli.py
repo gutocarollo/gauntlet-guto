@@ -1,7 +1,8 @@
 """Small, explicit CLI for defining and approving Gauntlet runs.
 
 This module deliberately performs no model calls, networking, or agent dispatch.
-Only the ``start``, ``define``, and ``approve`` commands mutate the local store.
+Only ``status`` and ``list`` are read-only; lifecycle commands mutate local,
+run-scoped state and never dispatch a model or agent.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from .hook_runtime import (
     validate_definition_request,
 )
 from .store import RunStore, StoreError
+from .pause import PauseStore
 
 
 DEFAULT_STORE = Path(".gauntlet") / "runs"
@@ -239,19 +241,6 @@ def _append_event(
     )
 
 
-def _matching_approval(
-    store: RunStore, contract: RunContract
-) -> Event | None:
-    for event in reversed(store.read_events(contract.run_id)):
-        if (
-            event.kind == "contract.approved"
-            and event.payload.get("contract_hash") == contract.contract_hash
-            and event.payload.get("contract_version") == contract.version
-        ):
-            return event
-    return None
-
-
 def _status_payload(store: RunStore, run_id: str) -> dict[str, Any]:
     contract = store.load_contract(run_id)
     state = store.load_state(run_id)
@@ -263,11 +252,13 @@ def _status_payload(store: RunStore, run_id: str) -> dict[str, Any]:
             f"state.contract_hash/version does not match contract.json for run {run_id}",
             next_action="repair or restore the interrupted definition update before continuing",
         )
-    approval = (
-        _matching_approval(store, contract)
-        if state.status is RunStatus.ACTIVE
-        else None
-    )
+    if state.status is not RunStatus.DRAFT and not state.approved_for(contract):
+        raise CLIError(
+            f"run {run_id} has no approval for the current contract hash and version",
+            next_action="return the run to DRAFT and approve the exact current contract",
+        )
+    pause_store = PauseStore(store.run_dir(run_id))
+    pause = pause_store.load(run_id)
     return {
         "run_id": contract.run_id,
         "session_id": contract.session_id,
@@ -275,10 +266,28 @@ def _status_payload(store: RunStore, run_id: str) -> dict[str, Any]:
         "contract_hash": contract.contract_hash,
         "contract_version": contract.version,
         "budget_seconds": contract.budget_seconds,
-        "approved_at": approval.occurred_at if approval else None,
-        "approved_hash": contract.contract_hash if approval else None,
+        "approved_at": state.approved_at,
+        "approved_hash": state.approved_hash,
+        "approved_version": state.approved_version,
         "updated_at": state.updated_at,
+        "pause": pause.to_dict() if pause is not None else None,
     }
+
+
+def _command_pause(args: argparse.Namespace, store: RunStore) -> int:
+    store.load_state(args.run_id)
+    record = PauseStore(store.run_dir(args.run_id)).pause(
+        args.run_id, reason=args.reason, duration=args.duration
+    )
+    print(canonical_json(record.to_dict()))
+    return 0
+
+
+def _command_resume(args: argparse.Namespace, store: RunStore) -> int:
+    store.load_state(args.run_id)
+    record = PauseStore(store.run_dir(args.run_id)).resume(args.run_id)
+    print(canonical_json({"run_id": args.run_id, "resumed": record is not None}))
+    return 0
 
 
 def _atomic_replace_contract(store: RunStore, contract: RunContract) -> None:
@@ -392,6 +401,9 @@ def _command_define(args: argparse.Namespace, store: RunStore) -> int:
             status=RunStatus.DRAFT,
             contract_hash=amended.contract_hash,
             contract_version=amended.version,
+            approved_hash=None,
+            approved_version=None,
+            approved_at=None,
             updated_at=changed_at,
         )
     )
@@ -404,7 +416,7 @@ def _command_define(args: argparse.Namespace, store: RunStore) -> int:
             "previous_contract_hash": current.contract_hash,
             "contract_hash": amended.contract_hash,
             "contract_version": amended.version,
-            "approval_invalidated": state.status is RunStatus.ACTIVE,
+            "approval_invalidated": state.approved_hash is not None,
         },
     )
     print(canonical_json(_status_payload(store, amended.run_id)))
@@ -435,30 +447,11 @@ def _command_approve(args: argparse.Namespace, store: RunStore) -> int:
             next_action="create a material definition amendment to return the run to DRAFT",
         )
 
-    approval = _matching_approval(store, contract)
-    approved_at = approval.occurred_at if approval else _now()
-    if approval is None:
-        approval = _append_event(
-            store,
-            contract=contract,
-            kind="contract.approved",
-            occurred_at=approved_at,
-            payload={
-                "approved_at": approved_at,
-                "contract_hash": contract.contract_hash,
-                "contract_version": contract.version,
-            },
-        )
-    if state.status is not RunStatus.ACTIVE:
-        store.save_state(
-            replace(
-                state,
-                status=RunStatus.ACTIVE,
-                contract_hash=contract.contract_hash,
-                contract_version=contract.version,
-                updated_at=approval.occurred_at,
-            )
-        )
+    store.approve_contract(
+        contract.run_id,
+        contract_hash=contract.contract_hash,
+        contract_version=contract.version,
+    )
     print(canonical_json(_status_payload(store, contract.run_id)))
     return 0
 
@@ -534,6 +527,14 @@ def build_parser() -> argparse.ArgumentParser:
     activate.add_argument("--repository-root", type=Path, default=Path.cwd())
     activate.add_argument("--repository-identity")
 
+    pause = commands.add_parser("pause", help="pause a run (default: 24 hours)")
+    pause.add_argument("run_id")
+    pause.add_argument("--duration", default="24h")
+    pause.add_argument("--reason", required=True)
+
+    resume = commands.add_parser("resume", help="explicitly clear a run pause")
+    resume.add_argument("run_id")
+
     status = commands.add_parser("status", help="show one run or all runs without mutation")
     status.add_argument("run_id", nargs="?")
 
@@ -553,6 +554,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _command_approve(args, store)
         if args.command == "activate":
             return _command_activate(args, store)
+        if args.command == "pause":
+            return _command_pause(args, store)
+        if args.command == "resume":
+            return _command_resume(args, store)
         if args.command == "status":
             return _print_runs(store, args.run_id)
         if args.command == "list":

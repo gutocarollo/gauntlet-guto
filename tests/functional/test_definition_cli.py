@@ -136,8 +136,13 @@ def test_f_def_002_start_define_approve_activates_exact_current_hash(
     approved = json.loads(stdout)
     assert approved["status"] == "ACTIVE"
     assert approved["approved_hash"] == current_contract.contract_hash
+    assert approved["approved_version"] == current_contract.version
     assert approved["approved_at"]
-    assert store.load_state("run-1").status is RunStatus.ACTIVE
+    approved_state = store.load_state("run-1")
+    assert approved_state.status is RunStatus.ACTIVE
+    assert approved_state.approved_hash == current_contract.contract_hash
+    assert approved_state.approved_version == current_contract.version
+    assert approved_state.approved_at == approved["approved_at"]
 
     code, stdout, stderr = _invoke(
         ["--store", str(store_root), "status", "run-1"], capsys
@@ -174,6 +179,11 @@ def test_f_def_002_start_define_approve_activates_exact_current_hash(
     assert invalidated["status"] == "DRAFT"
     assert invalidated["approved_at"] is None
     assert invalidated["approved_hash"] is None
+    assert invalidated["approved_version"] is None
+    invalidated_state = store.load_state("run-1")
+    assert invalidated_state.approved_hash is None
+    assert invalidated_state.approved_version is None
+    assert invalidated_state.approved_at is None
     assert store.load_contract("run-1").version == 3
 
 

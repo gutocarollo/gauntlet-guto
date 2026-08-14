@@ -54,8 +54,12 @@ def _active_run(repo: Path, *, run_id: str = "recovery-run") -> tuple[RunStore, 
         ),
     )
     store = RunStore(repo / ".gauntlet" / "runs")
-    state = store.create_draft(contract)
-    store.save_state(replace(state, status=RunStatus.ACTIVE))
+    store.create_draft(contract)
+    store.approve_contract(
+        contract.run_id,
+        contract_hash=contract.contract_hash,
+        contract_version=contract.version,
+    )
     return store, RunBinding(repo.as_posix(), run_id, contract.session_id)
 
 

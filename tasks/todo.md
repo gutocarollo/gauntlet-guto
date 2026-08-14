@@ -72,7 +72,10 @@
 
 ### Checkpoint A
 
-- [x] J0 fast lane comprovada.
+- [x] J0 fast lane comprovada sob a emenda D22: o command hook local roda porque
+  o Codex não suporta matcher de `UserPromptSubmit`, mas produz zero state,
+  ativação, output, network, model, spawn ou critic; B28 registra o zero-processo
+  dependente da plataforma.
 - [x] J1 definition/approval comprovada.
 - [x] Suíte da Fase 1 verde (`24 passed`, `artifacts/evidence/checkpoint-A.xml`).
 
@@ -224,13 +227,13 @@
 
 ### T19 — Distribuição/publicação
 
-- [x] Validator, CI, build e instalação limpa passam.
+- [x] Validator, build, instalação limpa e suíte local equivalente ao workflow passam; CI hospedada continua bloqueada externamente por billing (B16), sem runner iniciado.
 - [x] User guide e README refletem comportamento realmente provado.
 - [ ] Verificar remote, branch, push e SHA remoto.
 - [x] `F-DST-001` passou.
 - [x] `Q-DST-001` passou.
 - [x] `R-DST-001` passou.
-- [ ] Evidência local: `artifacts/evidence/T19/junit.xml` (`129 passed`) + clean-install receipt; falta apenas publication receipt.
+- [x] Evidência local corrente: `231 passed` + validator source/archives + clean-install `F-DST-001: PASS`.
 
 ### Checkpoint E
 
@@ -250,4 +253,4 @@
 
 ## Próxima ação
 
-Executar guto-verify e guto-review; corrigir findings materiais, publicar `main` e conferir o SHA remoto.
+Publicar `main` e conferir o SHA remoto.

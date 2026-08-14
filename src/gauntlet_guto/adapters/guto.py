@@ -8,6 +8,15 @@ from typing import Iterable
 
 
 PHASES = ("guto-plan", "guto-build", "guto-verify", "guto-review")
+SUPPORTING_CAPABILITIES = (
+    "context-engineering",
+    "idea-refine",
+    "interview-me",
+    "clarification-plan",
+    "planning-and-task-breakdown",
+    "repo-wiki-curator",
+)
+CAPABILITIES = PHASES + SUPPORTING_CAPABILITIES
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,7 +39,7 @@ class GutoAdapter:
     def discover(cls, roots: Iterable[str | Path]) -> GutoAdapter:
         candidates = tuple(Path(root) for root in roots)
         capabilities: dict[str, PhaseCapability] = {}
-        for phase in PHASES:
+        for phase in CAPABILITIES:
             path = next(
                 (
                     root / phase / "SKILL.md"
@@ -41,6 +50,14 @@ class GutoAdapter:
             )
             capabilities[phase] = PhaseCapability(phase, path)
         return cls(capabilities)
+
+    def capability(self, name: str) -> PhaseCapability:
+        """Return one discovered skill without invoking or modifying it."""
+
+        try:
+            return self.capabilities[name]
+        except KeyError as exc:
+            raise ValueError(f"unknown Guto capability: {name}") from exc
 
     def phase_for(
         self,

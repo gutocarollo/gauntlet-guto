@@ -19,7 +19,9 @@ invokes `$gauntlet-guto resume <run-id>`.
    probe. Prefer the cheapest hard gap or probe that can change evidence.
 2. Before every action, check the 7,200-second run deadline. If no time remains,
    preserve the best-known artifact, evidence, backlog and resume cursor, then
-   stop `PARTIAL` or `STOPPED` honestly.
+   stop `PARTIAL` or `STOPPED` honestly. Pass the exact remaining allowance as
+   the action timeout to every worker/verifier command; the executor must enforce
+   it. Recheck before verification and reject evidence returned after the deadline.
 3. Work directly in the root thread by default. Use `guto-build` when installed;
    otherwise perform the same small implementation natively. Do not delegate
    because a task sounds complex or because a slot is idle.
@@ -60,4 +62,3 @@ backlog/blockers; ordinary verification does not.
 Otherwise record `PARTIAL` or `STOPPED`, the exact stop reason, remaining gaps,
 best-known reference and resume cursor. Memory health is telemetry, never an
 acceptance verdict. Do not add a universal `Stop` hook or a fixed Council loop.
-

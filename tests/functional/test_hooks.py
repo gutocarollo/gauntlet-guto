@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import replace
 import json
 from pathlib import Path
+
+import pytest
 
 from gauntlet_guto.binding import RunBinding
 from gauntlet_guto.contracts import (
@@ -13,8 +14,11 @@ from gauntlet_guto.contracts import (
     RunStatus,
 )
 from gauntlet_guto.hook_runtime import (
+    HookBindingError,
+    SessionActivation,
     SessionBindingRegistry,
     activate_session,
+    repository_identity_for_root,
     handle_precompact,
     handle_session_start,
     handle_user_prompt,
@@ -48,8 +52,12 @@ def _approved_run(repo: Path) -> tuple[RunStore, RunBinding]:
         ),
         boundaries=Boundaries(constraints=("Do not delete commits.",)),
     )
-    state = store.create_draft(contract)
-    store.save_state(replace(state, status=RunStatus.ACTIVE))
+    store.create_draft(contract)
+    store.approve_contract(
+        contract.run_id,
+        contract_hash=contract.contract_hash,
+        contract_version=contract.version,
+    )
     return store, RunBinding(REPOSITORY_IDENTITY, "run-one", "definition-session")
 
 
@@ -272,6 +280,58 @@ def test_activation_cli_binds_only_an_approved_local_run(
     assert activation["active_session_id"] == "codex-current"
     assert activation["run_binding"]["run_id"] == "run-one"
     assert SessionBindingRegistry(repo).load("codex-current") is not None
+
+
+def test_binding_registry_rejects_symlinked_scope_without_external_mutation(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".gauntlet").mkdir(parents=True)
+    registry = SessionBindingRegistry(repo)
+    external = tmp_path / "external-bindings"
+    external.mkdir()
+    sentinel = external / "sentinel.txt"
+    sentinel.write_text("unchanged")
+    registry.root.symlink_to(external, target_is_directory=True)
+    activation = SessionActivation(
+        repo.as_posix(),
+        "codex-session",
+        RunBinding(REPOSITORY_IDENTITY, "run-one", "definition-session"),
+    )
+
+    with pytest.raises(HookBindingError, match="symlink"):
+        registry.save(activation)
+    with pytest.raises(HookBindingError, match="symlink"):
+        registry.load("codex-session")
+
+    assert {path.name: path.read_bytes() for path in external.iterdir()} == {
+        "sentinel.txt": b"unchanged"
+    }
+
+
+def test_repository_metadata_symlink_is_rejected_without_external_mutation(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _approved_run(repo)
+    external = tmp_path / "external-repository.json"
+    external.write_text('{"repository_identity":"external"}\n')
+    metadata = repo / ".gauntlet" / "repository.json"
+    metadata.symlink_to(external)
+    before = external.read_bytes()
+
+    with pytest.raises(HookBindingError, match="symlink"):
+        repository_identity_for_root(repo)
+    with pytest.raises(HookBindingError, match="symlink"):
+        activate_session(
+            repo,
+            run_id="run-one",
+            active_session_id="codex-session",
+            repository_identity=REPOSITORY_IDENTITY,
+        )
+
+    assert external.read_bytes() == before
 
 
 def test_hook_manifest_uses_supported_plugin_location_and_has_no_stop() -> None:

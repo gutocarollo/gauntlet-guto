@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gutocarollo/gauntlet-guto/schemas/pause.schema.json",
+  "title": "Gauntlet Guto pause record",
+  "description": "Durable pause facts. Status is derived at read time and is never persisted as authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "paused_at", "resume_after", "reason"],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "paused_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "resume_after": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "description": "Optional read projection computed from resume_after; never durable authority.",
+      "enum": ["ACTIVE", "EXPIRED"],
+      "readOnly": true
+    }
+  }
+}

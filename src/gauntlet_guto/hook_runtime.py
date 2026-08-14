@@ -13,41 +13,139 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 from typing import Any, Mapping
 
 from .binding import RunBinding
 from .capsule import ContextCapsule, compact, hydrate
 from .contracts import RunStatus, canonical_json, validate_identifier
-from .request_ledger import RequestLedger
-from .store import RunStore
+from .request_ledger import CaptureReceiptStatus, RequestLedger, RequestRecord
+from .store import RunStore, UnsafeManagedPathError, ensure_managed_path
 
 
 _RESUME_PATTERN = re.compile(
     r"^\s*\$gauntlet-guto\s+resume\s+([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:\s|$)"
 )
-_ACTIVE_STATUSES = frozenset(
+_RESUMABLE_STATUSES = frozenset(
     {RunStatus.ACTIVE, RunStatus.PARTIAL, RunStatus.STOPPED}
 )
+_IGNORE_PROBE = ".gauntlet/.gauntlet-guto-ignore-probe"
 
 
 class HookBindingError(ValueError):
     """Raised when explicit activation cannot bind the requested run safely."""
 
 
-def _atomic_json(path: Path, value: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    """Run one bounded, read-only Git probe without invoking a shell."""
+
+    environment = os.environ.copy()
+    for variable in (
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_WORK_TREE",
+    ):
+        environment.pop(variable, None)
+    try:
+        return subprocess.run(
+            ("git", "-C", os.fspath(root), *arguments),
+            check=False,
+            capture_output=True,
+            env=environment,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HookBindingError(
+            "cannot prove that .gauntlet/ is excluded from Git"
+        ) from exc
+
+
+def require_ignored_local_state(repository_root: str | Path) -> None:
+    """Fail before persistence unless a Git checkout ignores local state.
+
+    A directory outside every Git worktree cannot be tracked and is therefore
+    safe for direct-library and temporary-repository use. Inside a worktree we
+    require both an untracked namespace and a positive ``git check-ignore`` for
+    a representative child. This reads repository policy but never edits it.
+    """
+
+    root = _repository_path(repository_root)
+    worktree = _run_git(root, "rev-parse", "--is-inside-work-tree")
+    if worktree.returncode != 0:
+        # ``git -C`` searches ancestors, so this means the path is outside any
+        # Git worktree unless a visible repository marker is corrupt or Git
+        # refused it. Fail closed for that ambiguous case.
+        candidates = (root, *root.parents)
+        if any((candidate / ".git").exists() for candidate in candidates):
+            raise HookBindingError(
+                "cannot inspect the Git worktree that contains .gauntlet/"
+            )
+        return
+    if worktree.stdout.strip() != "true":
+        raise HookBindingError("repository path is not inside a Git worktree")
+
+    tracked = _run_git(root, "ls-files", "--", ".gauntlet")
+    if tracked.returncode != 0:
+        raise HookBindingError("cannot inspect tracked .gauntlet/ paths")
+    if tracked.stdout.strip():
+        raise HookBindingError(
+            ".gauntlet/ already contains Git-tracked paths; local prompt "
+            "capture is disabled"
+        )
+
+    ignored = _run_git(root, "check-ignore", "-q", "--", _IGNORE_PROBE)
+    if ignored.returncode == 0:
+        return
+    if ignored.returncode == 1:
+        raise HookBindingError(
+            ".gauntlet/ is not Git-ignored; add '.gauntlet/' to .gitignore "
+            "or .git/info/exclude before capturing prompts"
+        )
+    raise HookBindingError("cannot verify the Git ignore policy for .gauntlet/")
+
+
+def _safe_repository_path(root: Path, path: Path) -> Path:
+    try:
+        return ensure_managed_path(root, path)
+    except UnsafeManagedPathError as exc:
+        raise HookBindingError(str(exc)) from exc
+
+
+def _repository_path(value: str | Path) -> Path:
+    root = Path(os.path.abspath(os.fspath(value)))
+    return _safe_repository_path(root, root)
+
+
+def _read_text(path: Path) -> str:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags)
+    with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def _atomic_json(root: Path, path: Path, value: Mapping[str, Any]) -> None:
+    path = _safe_repository_path(root, path)
+    parent = _safe_repository_path(root, path.parent)
+    parent.mkdir(parents=True, exist_ok=True)
+    parent = _safe_repository_path(root, parent)
+    path = _safe_repository_path(root, path)
     descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+        prefix=f".{path.name}.", suffix=".tmp", dir=parent
     )
-    temporary = Path(temporary_name)
+    temporary = _safe_repository_path(root, Path(temporary_name))
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(canonical_json(value) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
+        _safe_repository_path(root, temporary)
+        _safe_repository_path(root, path)
         os.replace(temporary, path)
     finally:
+        _safe_repository_path(root, temporary)
         temporary.unlink(missing_ok=True)
 
 
@@ -60,7 +158,10 @@ def _repository_root(event: Mapping[str, Any]) -> Path | None:
     cwd = event.get("cwd")
     if not isinstance(cwd, str) or not cwd.strip():
         return None
-    root = Path(cwd).resolve()
+    try:
+        root = _repository_path(cwd)
+    except HookBindingError:
+        return None
     return root if root.is_dir() else None
 
 
@@ -79,12 +180,16 @@ class SessionActivation:
     repository_root: str
     active_session_id: str
     run_binding: RunBinding
+    capture_status: str = ""
+    contract_hash: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "repository_root": self.repository_root,
             "active_session_id": self.active_session_id,
             "run_binding": self.run_binding.to_dict(),
+            "capture_status": self.capture_status,
+            "contract_hash": self.contract_hash,
         }
 
     @classmethod
@@ -93,6 +198,8 @@ class SessionActivation:
             repository_root=str(value["repository_root"]),
             active_session_id=str(value["active_session_id"]),
             run_binding=RunBinding(**value["run_binding"]),
+            capture_status=str(value.get("capture_status", "")),
+            contract_hash=str(value.get("contract_hash", "")),
         )
 
 
@@ -100,37 +207,53 @@ class SessionBindingRegistry:
     """Explicit bindings local to one repository; never a global ACTIVE pointer."""
 
     def __init__(self, repository_root: str | Path) -> None:
-        self.repository_root = Path(repository_root).resolve()
-        self.root = self.repository_root / ".gauntlet" / "bindings"
+        self.repository_root = _repository_path(repository_root)
+        self.root = _safe_repository_path(
+            self.repository_root,
+            self.repository_root / ".gauntlet" / "bindings",
+        )
 
     def _path(self, session_id: str) -> Path:
-        return self.root / f"{_session_key(session_id)}.json"
+        return _safe_repository_path(
+            self.repository_root,
+            self.root / f"{_session_key(session_id)}.json",
+        )
 
     def save(self, activation: SessionActivation) -> None:
-        if Path(activation.repository_root).resolve() != self.repository_root:
+        if _repository_path(activation.repository_root) != self.repository_root:
             raise HookBindingError("activation repository root does not match registry")
-        _atomic_json(self._path(activation.active_session_id), activation.to_dict())
+        _atomic_json(
+            self.repository_root,
+            self._path(activation.active_session_id),
+            activation.to_dict(),
+        )
 
     def load(self, session_id: str) -> SessionActivation | None:
         path = self._path(session_id)
         if not path.is_file():
             return None
         try:
-            activation = SessionActivation.from_dict(json.loads(path.read_text()))
+            activation = SessionActivation.from_dict(json.loads(_read_text(path)))
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return None
         if activation.active_session_id != session_id:
             return None
-        if Path(activation.repository_root).resolve() != self.repository_root:
+        try:
+            activation_root = _repository_path(activation.repository_root)
+        except HookBindingError:
+            return None
+        if activation_root != self.repository_root:
             return None
         return activation
 
 
 def _repository_identity(root: Path) -> str:
-    metadata = root / ".gauntlet" / "repository.json"
+    metadata = _safe_repository_path(
+        root, root / ".gauntlet" / "repository.json"
+    )
     if metadata.is_file():
         try:
-            value = json.loads(metadata.read_text()).get("repository_identity")
+            value = json.loads(_read_text(metadata)).get("repository_identity")
             if isinstance(value, str) and value.strip():
                 return value
         except (OSError, AttributeError, json.JSONDecodeError):
@@ -139,7 +262,7 @@ def _repository_identity(root: Path) -> str:
 
 
 def repository_identity_for_root(repository_root: str | Path) -> str:
-    return _repository_identity(Path(repository_root).resolve())
+    return _repository_identity(_repository_path(repository_root))
 
 
 def _definition_binding(root: Path, session_id: str) -> RunBinding:
@@ -150,18 +273,80 @@ def _definition_ledger(root: Path) -> RequestLedger:
     return RequestLedger(root / ".gauntlet" / "definition-requests")
 
 
-def _definition_records(root: Path, session_id: str):
-    return _definition_ledger(root).records(_definition_binding(root, session_id))
+def _failure_code(exc: BaseException) -> str:
+    """Keep receipts diagnostic without persisting exception text or prompt data."""
+
+    return type(exc).__name__
+
+
+def _mark_failed(ledger: RequestLedger, binding: RunBinding, exc: BaseException) -> None:
+    try:
+        ledger.mark_receipt(
+            binding,
+            CaptureReceiptStatus.FAILED,
+            error_code=_failure_code(exc),
+        )
+    except Exception:
+        # The prompt hook remains fail-open. A ledger without a valid receipt is
+        # still rejected by the explicitly hooked CLI path.
+        return
+
+
+def _capture_with_receipt(
+    ledger: RequestLedger, binding: RunBinding, prompt: str
+) -> bool:
+    """Capture one prompt and receipt it; never block delivery of the prompt."""
+
+    try:
+        ledger.capture(binding, prompt)
+        ledger.mark_receipt(binding, CaptureReceiptStatus.CAPTURED)
+    except Exception as exc:
+        _mark_failed(ledger, binding, exc)
+        return False
+    return True
+
+
+def _verified_definition_capture(
+    root: Path,
+    session_id: str,
+    *,
+    allow_closed: bool,
+) -> tuple[RequestLedger, RunBinding, tuple[RequestRecord, ...]] | None:
+    """Return a receipt-bound definition inbox, or direct-CLI absence."""
+
+    ledger = _definition_ledger(root)
+    binding = _definition_binding(root, session_id)
+    try:
+        records = ledger.records(binding)
+        receipt = ledger.receipt(binding)
+    except (OSError, ValueError) as exc:
+        raise HookBindingError(f"definition capture is unreadable: {exc}") from exc
+    if not records and receipt is None:
+        return None
+    statuses = {CaptureReceiptStatus.CAPTURED}
+    if allow_closed:
+        statuses.add(CaptureReceiptStatus.CLOSED)
+    try:
+        ledger.verify_receipt(binding, allowed_statuses=frozenset(statuses))
+    except (OSError, ValueError) as exc:
+        raise HookBindingError(str(exc)) from exc
+    if not records:
+        raise HookBindingError("capture receipt exists without a captured request")
+    return ledger, binding, records
 
 
 def validate_definition_request(
     repository_root: str | Path, *, session_id: str, request_verbatim: str
 ) -> None:
-    """Reject a draft whose claimed anchor differs from the captured first prompt."""
+    """Fail closed for a hooked definition; direct CLI starts remain supported."""
 
-    root = Path(repository_root).resolve()
-    records = _definition_records(root, session_id)
-    if records and records[0].text != request_verbatim:
+    root = _repository_path(repository_root)
+    require_ignored_local_state(root)
+    captured = _verified_definition_capture(root, session_id, allow_closed=False)
+    if captured is None:
+        return
+    _, _, records = captured
+    if records[0].text != request_verbatim:
         raise HookBindingError(
             "request_verbatim differs from the explicit invocation captured by the hook"
         )
@@ -173,10 +358,20 @@ def attach_definition_requests(
     binding: RunBinding,
     request_verbatim: str,
 ) -> tuple[int, int]:
-    """Copy only unseen definition prompts into one durable run inbox."""
+    """Copy a verified definition inbox, then durably close that capture window."""
 
-    root = Path(repository_root).resolve()
-    source = _definition_records(root, binding.session_id)
+    root = _repository_path(repository_root)
+    captured = _verified_definition_capture(
+        root, binding.session_id, allow_closed=True
+    )
+    source_ledger: RequestLedger | None
+    definition_binding: RunBinding | None
+    if captured is None:
+        source_ledger = None
+        definition_binding = None
+        source = ()
+    else:
+        source_ledger, definition_binding, source = captured
     if source and source[0].text != request_verbatim:
         raise HookBindingError(
             "request_verbatim differs from the explicit invocation captured by the hook"
@@ -190,7 +385,9 @@ def attach_definition_requests(
             )
         if not existing:
             destination.capture(binding, request_verbatim)
+            destination.mark_receipt(binding, CaptureReceiptStatus.CLOSED)
             return 0, 1
+        destination.mark_receipt(binding, CaptureReceiptStatus.CLOSED)
         return 0, 0
     expected = source
     if existing and tuple(record.text for record in existing) != tuple(
@@ -201,6 +398,9 @@ def attach_definition_requests(
     for record in source[len(existing) :]:
         destination.capture(binding, record.text)
         copied += 1
+    assert source_ledger is not None and definition_binding is not None
+    source_ledger.mark_receipt(definition_binding, CaptureReceiptStatus.CLOSED)
+    destination.mark_receipt(binding, CaptureReceiptStatus.CLOSED)
     return len(source), copied
 
 
@@ -214,6 +414,10 @@ def _build_capsule(root: Path, activation: SessionActivation) -> ContextCapsule:
         binding.session_id,
     ):
         raise HookBindingError("persisted run session does not match the binding")
+    if not state.approved_for(contract):
+        raise HookBindingError(
+            "persisted run lacks approval for the exact contract hash and version"
+        )
 
     existing = hydrate(store.run_dir(binding.run_id) / "capsule.json", binding)
     if existing is not None and existing.contract_hash == contract.contract_hash:
@@ -269,7 +473,18 @@ def _context_output(capsule: ContextCapsule, *, event_name: str) -> dict[str, An
     }
 
 
-def _bootstrap_output(root: Path, session_id: str) -> dict[str, Any]:
+def _bootstrap_output(
+    root: Path, session_id: str, *, capture_succeeded: bool = True
+) -> dict[str, Any]:
+    capture_note = (
+        "The explicit invocation and later definition amendments are being "
+        "captured verbatim until CLI start closes this window.\n"
+        if capture_succeeded
+        else "No capture window is open; CLI start will reject this hooked "
+        "definition. Confirm that .gauntlet/ is Git-ignored and untracked, "
+        "then use a fresh session after a closed window or repair capture "
+        "storage after a failure.\n"
+    )
     return {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
@@ -277,6 +492,7 @@ def _bootstrap_output(root: Path, session_id: str) -> dict[str, Any]:
                 "Explicit $gauntlet-guto activation detected. No run is bound yet.\n"
                 f"Codex session id: {session_id}\n"
                 f"Repository root: {root.as_posix()}\n"
+                f"{capture_note}"
                 "Use this exact session id when creating the draft and bind it after "
                 "the exact contract hash is approved. Ordinary prompts must not activate "
                 "the runtime.\n"
@@ -294,29 +510,43 @@ def activate_session(
 ) -> SessionActivation:
     """Explicitly bind a Codex session to one existing non-draft run."""
 
-    root = Path(repository_root).resolve()
+    root = _repository_path(repository_root)
     validate_identifier(run_id, field_name="run_id")
     validate_identifier(active_session_id, field_name="active_session_id")
     store = RunStore(root / ".gauntlet" / "runs")
     contract = store.load_contract(run_id)
     state = store.load_state(run_id)
-    if state.status not in _ACTIVE_STATUSES:
+    if state.status not in _RESUMABLE_STATUSES:
         raise HookBindingError(
             f"run {run_id} is {state.status.value}; approve its current hash before resume"
+        )
+    if not state.approved_for(contract):
+        raise HookBindingError(
+            f"run {run_id} lacks approval for the exact contract hash and version"
         )
     identity = repository_identity or _repository_identity(root)
     if not identity.strip():
         raise HookBindingError("repository_identity must not be empty")
     durable = RunBinding(identity, run_id, contract.session_id)
-    activation = SessionActivation(root.as_posix(), active_session_id, durable)
+    activation = SessionActivation(
+        root.as_posix(),
+        active_session_id,
+        durable,
+        capture_status=state.status.value,
+        contract_hash=contract.contract_hash,
+    )
     attach_definition_requests(
         root,
         binding=durable,
         request_verbatim=contract.request_verbatim,
     )
+    RequestLedger(root / ".gauntlet" / "requests").mark_receipt(
+        durable, CaptureReceiptStatus.CAPTURED
+    )
     registry = SessionBindingRegistry(root)
     registry.save(activation)
     _atomic_json(
+        root,
         root / ".gauntlet" / "repository.json",
         {"repository_identity": identity},
     )
@@ -338,11 +568,108 @@ def _matching_activation(event: Mapping[str, Any]) -> tuple[Path, SessionActivat
         state = store.load_state(activation.run_binding.run_id)
     except (OSError, ValueError):
         return None
-    if state.status not in _ACTIVE_STATUSES:
+    if state.status not in _RESUMABLE_STATUSES:
+        return None
+    if not state.approved_for(contract):
+        return None
+    if activation.capture_status != state.status.value:
+        return None
+    if activation.contract_hash != contract.contract_hash:
         return None
     if contract.session_id != activation.run_binding.session_id:
         return None
+    try:
+        RequestLedger(root / ".gauntlet" / "requests").verify_receipt(
+            activation.run_binding,
+            allowed_statuses=frozenset({CaptureReceiptStatus.CAPTURED}),
+        )
+    except (OSError, ValueError):
+        return None
     return root, activation
+
+
+def _close_stale_capture_window(root: Path, session_id: str) -> None:
+    """Close a binding whose persisted run status/hash moved since activation."""
+
+    activation = SessionBindingRegistry(root).load(session_id)
+    if activation is None:
+        return
+    try:
+        store = RunStore(root / ".gauntlet" / "runs")
+        contract = store.load_contract(activation.run_binding.run_id)
+        state = store.load_state(activation.run_binding.run_id)
+        stale = (
+            activation.capture_status != state.status.value
+            or activation.contract_hash != contract.contract_hash
+            or contract.session_id != activation.run_binding.session_id
+            or not state.approved_for(contract)
+        )
+        if not stale:
+            return
+        ledger = RequestLedger(root / ".gauntlet" / "requests")
+        receipt = ledger.receipt(activation.run_binding)
+        if receipt is not None and receipt.status is CaptureReceiptStatus.CAPTURED:
+            ledger.mark_receipt(
+                activation.run_binding, CaptureReceiptStatus.CLOSED
+            )
+    except (OSError, ValueError):
+        return
+
+
+def _capture_definition_prompt(
+    root: Path,
+    session_id: str,
+    prompt: str,
+    *,
+    explicit_invocation: bool,
+) -> bool:
+    ledger = _definition_ledger(root)
+    binding = _definition_binding(root, session_id)
+    try:
+        receipt = ledger.receipt(binding)
+        records = ledger.records(binding)
+    except Exception as exc:
+        _mark_failed(ledger, binding, exc)
+        return False
+
+    if receipt is None:
+        if records:
+            _mark_failed(
+                ledger,
+                binding,
+                ValueError("definition inbox exists without a capture receipt"),
+            )
+            return False
+        if not explicit_invocation:
+            return False
+        try:
+            require_ignored_local_state(root)
+        except HookBindingError:
+            # There is deliberately no failure receipt here: creating one
+            # would itself violate the consumer repository's ignore policy.
+            return False
+        try:
+            _atomic_json(
+                root,
+                root / ".gauntlet" / "repository.json",
+                {"repository_identity": binding.repository_identity},
+            )
+        except Exception as exc:
+            _mark_failed(ledger, binding, exc)
+            return False
+        return _capture_with_receipt(ledger, binding, prompt)
+
+    if receipt.status is not CaptureReceiptStatus.CAPTURED:
+        return False
+    try:
+        ledger.verify_receipt(
+            binding,
+            allowed_statuses=frozenset({CaptureReceiptStatus.CAPTURED}),
+        )
+    except Exception as exc:
+        _mark_failed(ledger, binding, exc)
+        return False
+    return _capture_with_receipt(ledger, binding, prompt)
 
 
 def handle_user_prompt(event: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -361,19 +688,20 @@ def handle_user_prompt(event: Mapping[str, Any]) -> dict[str, Any] | None:
     if matched is None:
         resume = _RESUME_PATTERN.match(prompt)
         if resume is None:
-            definition_binding = _definition_binding(root, session_id)
-            definition_ledger = _definition_ledger(root)
-            existing_definition = definition_ledger.records(definition_binding)
-            if existing_definition:
-                definition_ledger.capture(definition_binding, prompt)
-                return None
-            if re.match(r"^\s*\$gauntlet-guto(?:\s|$)", prompt):
-                _atomic_json(
-                    root / ".gauntlet" / "repository.json",
-                    {"repository_identity": definition_binding.repository_identity},
+            _close_stale_capture_window(root, session_id)
+            explicit_invocation = bool(
+                re.match(r"^\s*\$gauntlet-guto(?:\s|$)", prompt)
+            )
+            captured = _capture_definition_prompt(
+                root,
+                session_id,
+                prompt,
+                explicit_invocation=explicit_invocation,
+            )
+            if explicit_invocation:
+                return _bootstrap_output(
+                    root, session_id, capture_succeeded=captured
                 )
-                definition_ledger.capture(definition_binding, prompt)
-                return _bootstrap_output(root, session_id)
             return None
         try:
             activation = activate_session(
@@ -387,8 +715,10 @@ def handle_user_prompt(event: Mapping[str, Any]) -> dict[str, Any] | None:
         explicitly_resumed = True
 
     matched_root, activation = matched
-    RequestLedger(matched_root / ".gauntlet" / "requests").capture(
-        activation.run_binding, prompt
+    _capture_with_receipt(
+        RequestLedger(matched_root / ".gauntlet" / "requests"),
+        activation.run_binding,
+        prompt,
     )
     if explicitly_resumed:
         return _context_output(
@@ -396,6 +726,44 @@ def handle_user_prompt(event: Mapping[str, Any]) -> dict[str, Any] | None:
             event_name="UserPromptSubmit",
         )
     return None
+
+
+def record_user_prompt_failure(
+    event: Mapping[str, Any], exc: BaseException
+) -> None:
+    """Best-effort durable failure receipt for the hook entrypoint's last resort."""
+
+    root = _repository_root(event)
+    session_id = _session_id(event)
+    prompt = event.get("prompt")
+    if root is None or session_id is None or not isinstance(prompt, str) or not prompt:
+        return
+    activation = SessionBindingRegistry(root).load(session_id)
+    if activation is not None:
+        try:
+            require_ignored_local_state(root)
+        except HookBindingError:
+            return
+        _mark_failed(
+            RequestLedger(root / ".gauntlet" / "requests"),
+            activation.run_binding,
+            exc,
+        )
+        return
+    ledger = _definition_ledger(root)
+    binding = _definition_binding(root, session_id)
+    try:
+        existing_flow = ledger.receipt(binding) is not None or bool(
+            ledger.records(binding)
+        )
+    except Exception:
+        existing_flow = True
+    if existing_flow or re.match(r"^\s*\$gauntlet-guto(?:\s|$)", prompt):
+        try:
+            require_ignored_local_state(root)
+        except HookBindingError:
+            return
+        _mark_failed(ledger, binding, exc)
 
 
 def handle_precompact(event: Mapping[str, Any]) -> bool:
@@ -430,6 +798,12 @@ def handle_session_start(event: Mapping[str, Any]) -> dict[str, Any] | None:
     return _context_output(capsule, event_name="SessionStart")
 
 
+# ``hooks._entrypoint`` uses this only if an unexpected exception escapes the
+# handler. Normal prompts still return success; explicit capture state becomes
+# durably FAILED when the repository remains writable.
+setattr(handle_user_prompt, "__hook_failure_handler__", record_user_prompt_failure)
+
+
 __all__ = [
     "HookBindingError",
     "SessionActivation",
@@ -439,6 +813,8 @@ __all__ = [
     "handle_precompact",
     "handle_session_start",
     "handle_user_prompt",
+    "record_user_prompt_failure",
+    "require_ignored_local_state",
     "repository_identity_for_root",
     "validate_definition_request",
 ]

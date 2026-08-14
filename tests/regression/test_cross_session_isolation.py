@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
 from gauntlet_guto.contracts import (
@@ -33,8 +32,12 @@ def _active(repo: Path) -> RunStore:
             ),
         ),
     )
-    state = store.create_draft(contract)
-    store.save_state(replace(state, status=RunStatus.ACTIVE))
+    store.create_draft(contract)
+    store.approve_contract(
+        contract.run_id,
+        contract_hash=contract.contract_hash,
+        contract_version=contract.version,
+    )
     return store
 
 
